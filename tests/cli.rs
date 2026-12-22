@@ -1,0 +1,37 @@
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+const EXE: &str = env!("CARGO_BIN_EXE_tray-commander");
+
+#[test]
+fn invalid_argument() {
+    let out = Command::new(EXE).arg("--private-name").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"Usage: tray-commander --probe\n");
+}
+
+#[test]
+fn one_report() {
+    let start = Instant::now();
+    let out = Command::new(EXE).arg("--probe").output().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].starts_with("windows_build="));
+    assert!(lines[1].starts_with("main source="));
+    assert!(lines[2].starts_with("overflow source="));
+    assert!(!text.contains("reason=worker"));
+}
+
+#[test]
+fn blocked_worker_does_not_lose_other_result() {
+    let start = Instant::now();
+    let rows = tray_commander::probe(Path::new(EXE), Duration::from_secs(3), Some("main"));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(rows[0], "source=none status=unavailable reason=timeout");
+    assert!(!rows[1].contains("timeout") && !rows[1].contains("reason=worker"));
+}

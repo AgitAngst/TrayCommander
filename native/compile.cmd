@@ -1,0 +1,11 @@
+@echo off
+setlocal
+if defined VCToolsInstallDir goto build
+for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+if not defined VS exit /b 1
+call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+if errorlevel 1 exit /b 1
+:build
+cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Fo"%OUT_DIR%\probe.obj" native\probe.cpp
+if errorlevel 1 exit /b 1
+lib /nologo /out:"%OUT_DIR%\probe.lib" "%OUT_DIR%\probe.obj"

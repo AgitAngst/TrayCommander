@@ -1,0 +1,7 @@
+/target/
+/logs/
+*.log
+*.pdb
+*.obj
+*.exe
+.vs/
