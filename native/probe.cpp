@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commctrl.h>
 #include <winternl.h>
 #include <oleacc.h>
 #include <UIAutomation.h>
@@ -36,11 +37,12 @@ static HWND child(HWND parent, const wchar_t* name) {
 }
 
 // В классическом трее интересуют только кнопки приложений в SysPager.
-static void classic(HWND toolbar, void* ctx, Emit emit) {
+static bool classic(HWND toolbar, void* ctx, Emit emit) {
     ComPtr<IAccessible> acc;
-    if (FAILED(AccessibleObjectFromWindow(toolbar, static_cast<DWORD>(OBJID_CLIENT), IID_PPV_ARGS(&acc))) || !acc) return;
+    if (FAILED(AccessibleObjectFromWindow(toolbar, static_cast<DWORD>(OBJID_CLIENT), IID_PPV_ARGS(&acc))) || !acc) return false;
     long count = 0;
-    if (FAILED(acc->get_accChildCount(&count)) || count <= 0 || count > 4096) return;
+    if (FAILED(acc->get_accChildCount(&count)) || count <= 0 || count > 4096) return false;
+    DWORD_PTR actions = 0;
     for (long i = 0; i < count; ++i) {
         VARIANT item{};
         long got = 0;
@@ -62,11 +64,17 @@ static void classic(HWND toolbar, void* ctx, Emit emit) {
                 bool supported = target->get_accDefaultAction(id, &action) == S_OK && SysStringLen(action);
                 SysFreeString(action);
                 emit(ctx, 2, supported);
+                if (supported) ++actions;
             }
             VariantClear(&role);
         }
         VariantClear(&item);
     }
+    // Если все кнопки уже описаны, не загружаем второй стек доступности.
+    DWORD_PTR total = 0;
+    return actions == static_cast<DWORD_PTR>(count) &&
+        SendMessageTimeoutW(toolbar, TB_BUTTONCOUNT, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                            200, &total) && total == actions;
 }
 
 static bool equals(BSTR value, const wchar_t* name) {
@@ -112,21 +120,47 @@ static void inspect(HWND root, bool toolbar, bool overflow, void* ctx, Emit emit
     }
 }
 
+// Видимость всплывающего окна и доступность его кнопок — разные свойства.
+extern "C" unsigned probe_area_rank(bool sameProcess, bool visible, bool toolbar, bool xaml) {
+    if (!sameProcess) return 0;
+    return (visible ? 3u : 0u) + (toolbar ? 3u : xaml ? 2u : 1u);
+}
+
+static HWND overflowArea(DWORD owner) {
+    HWND best = nullptr;
+    unsigned rank = 0;
+    const wchar_t* classes[] = {L"NotifyIconOverflowWindow", L"TopLevelWindowForOverflowXamlIsland"};
+    for (const auto* cls : classes) {
+        HWND area = nullptr;
+        while ((area = FindWindowExW(nullptr, area, cls, nullptr)) != nullptr) {
+            DWORD host = 0;
+            GetWindowThreadProcessId(area, &host);
+            const unsigned score = probe_area_rank(host == owner, IsWindowVisible(area) != FALSE,
+                child(area, L"ToolbarWindow32") != nullptr, cls == classes[1]);
+            if (score > rank) {
+                rank = score;
+                best = area;
+            }
+        }
+    }
+    return best;
+}
+
 extern "C" void probe_scan(int overflow, void* ctx, Emit emit) {
     HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!shell) return;
-    HWND area = overflow ? FindWindowW(L"NotifyIconOverflowWindow", nullptr)
-                         : child(shell, L"TrayNotifyWnd");
-    if (overflow && !area) area = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
-    if (overflow && (!area || !IsWindowVisible(area))) return;
     DWORD owner = 0, host = 0;
     GetWindowThreadProcessId(shell, &owner);
+    if (!owner) return;
+    HWND area = overflow ? overflowArea(owner) : child(shell, L"TrayNotifyWnd");
+    if (overflow && !area) return;
     GetWindowThreadProcessId(area ? area : shell, &host);
-    if (!owner || owner != host) return;
+    if (owner != host) return;
     if (area) emit(ctx, 0, 0);
     HWND toolbar = child(overflow ? area : child(area, L"SysPager"), L"ToolbarWindow32");
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
-    if (toolbar) classic(toolbar, ctx, emit);
-    inspect(toolbar ? toolbar : (overflow ? area : shell), toolbar != nullptr, overflow != 0, ctx, emit);
+    if (!toolbar || !classic(toolbar, ctx, emit)) {
+        inspect(toolbar ? toolbar : (overflow ? area : shell), toolbar != nullptr, overflow != 0, ctx, emit);
+    }
     CoUninitialize();
 }

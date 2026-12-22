@@ -60,6 +60,7 @@ pub fn scan(overflow: bool) -> String {
 mod tests {
     use super::*;
     unsafe extern "C" {
+        fn probe_area_rank(same_process: bool, visible: bool, toolbar: bool, xaml: bool) -> u32;
         fn probe_candidate(
             toolbar: bool,
             overflow: bool,
@@ -67,6 +68,19 @@ mod tests {
             cls: *const u16,
             id: *const u16,
         ) -> bool;
+    }
+
+    #[test]
+    fn hidden_overflow_is_readable_but_visible_shell_window_wins() {
+        // SAFETY: чистая функция ранжирования, без указателей и обращения к ОС.
+        unsafe {
+            let classic = probe_area_rank(true, false, true, false);
+            let xaml = probe_area_rank(true, false, false, true);
+            assert!(classic > xaml && xaml > 0);
+            assert!(probe_area_rank(true, true, false, true) > classic);
+            assert!(probe_area_rank(true, true, true, false) > xaml);
+            assert_eq!(probe_area_rank(false, true, true, false), 0);
+        }
     }
 
     #[test]
