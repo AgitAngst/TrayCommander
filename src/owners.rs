@@ -7,33 +7,39 @@ enum Key {
     Window(usize, u32),
 }
 
+type Rect = [i32; 4];
+
+#[derive(PartialEq)]
+struct Registration {
+    window: usize,
+    rect: Option<Rect>,
+    pid: u32,
+}
+
 #[derive(Default)]
-struct Snapshot(BTreeMap<Key, Option<(usize, bool, u32)>>);
+struct Snapshot(BTreeMap<Key, Option<Registration>>);
 
 impl Snapshot {
-    fn add(&mut self, window: usize, id: u32, guid: [u8; 16], located: bool, pid: u32) {
+    fn add(&mut self, window: usize, id: u32, guid: [u8; 16], rect: Option<Rect>, pid: u32) {
         let key = if guid == [0; 16] {
             Key::Window(window, id)
         } else {
             Key::Guid(guid)
         };
+        let registration = Registration { window, rect, pid };
         self.0
             .entry(key)
             .and_modify(|old| {
-                if let Some((owner, seen, process)) = old {
-                    if *owner != window || *process != pid {
-                        *old = None;
-                    } else {
-                        *seen |= located;
-                    }
+                if old.as_ref() != Some(&registration) {
+                    *old = None;
                 }
             })
-            .or_insert(Some((window, located, pid)));
+            .or_insert(Some(registration));
     }
 
     fn render(&self) -> String {
         let live = self.0.values().flatten();
-        let located = live.clone().filter(|(_, located, _)| *located).count();
+        let located = live.clone().filter(|item| item.rect.is_some()).count();
         format!(
             "source=traynotify status=observed live={} located={located}",
             live.count()
@@ -41,7 +47,7 @@ impl Snapshot {
     }
 }
 
-type Emit = extern "C" fn(*mut c_void, usize, u32, *const [u8; 16], i32, u32);
+type Emit = extern "C" fn(*mut c_void, usize, u32, *const [u8; 16], *const Rect, u32);
 unsafe extern "C" {
     fn probe_owners(ctx: *mut c_void, emit: Emit) -> bool;
 }
@@ -51,11 +57,11 @@ extern "C" fn emit(
     window: usize,
     id: u32,
     guid: *const [u8; 16],
-    located: i32,
+    rect: *const Rect,
     pid: u32,
 ) {
     // SAFETY: синхронный вызов на том же потоке; GUID копируется до возврата.
-    unsafe { (*ctx.cast::<Snapshot>()).add(window, id, *guid, located != 0, pid) }
+    unsafe { (*ctx.cast::<Snapshot>()).add(window, id, *guid, rect.as_ref().copied(), pid) }
 }
 
 fn snapshot() -> Option<Snapshot> {
@@ -80,7 +86,7 @@ pub(crate) fn registrations() -> Option<Vec<u32>> {
             .0
             .into_values()
             .flatten()
-            .map(|(_, _, pid)| pid)
+            .map(|registration| registration.pid)
             .collect(),
     )
 }
@@ -88,13 +94,98 @@ pub(crate) fn registrations() -> Option<Vec<u32>> {
 #[test]
 fn duplicate_keys_and_conflicts() {
     let mut s = Snapshot::default();
-    s.add(7, 1, [0; 16], false, 1);
-    s.add(7, 1, [0; 16], true, 1);
-    s.add(7, 2, [0; 16], false, 1);
-    s.add(7, 3, [1; 16], true, 1);
-    s.add(8, 3, [1; 16], true, 2);
+    let rect = Some([0, 0, 16, 16]);
+    s.add(7, 1, [0; 16], rect, 1);
+    s.add(7, 1, [0; 16], rect, 1);
+    s.add(7, 2, [0; 16], None, 1);
+    s.add(7, 3, [1; 16], rect, 1);
+    s.add(8, 3, [1; 16], rect, 2);
     assert_eq!(
         s.render(),
         "source=traynotify status=observed live=2 located=1"
     );
+}
+
+fn matches(before: &Snapshot, after: &Snapshot, areas: [Vec<Rect>; 2]) -> [usize; 2] {
+    let mut buttons = BTreeMap::new();
+    for (area, rows) in areas.into_iter().enumerate() {
+        for rect in rows {
+            if rect[0] < rect[2] && rect[1] < rect[3] {
+                buttons
+                    .entry(rect)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(area));
+            }
+        }
+    }
+    let unique = |snapshot: &Snapshot| {
+        let mut counts = BTreeMap::new();
+        for rect in snapshot.0.values().flatten().filter_map(|r| r.rect) {
+            *counts.entry(rect).or_insert(0usize) += 1;
+        }
+        counts
+    };
+    let first = unique(before);
+    let last = unique(after);
+    let mut result = [0, 0];
+    for (key, entry) in &before.0 {
+        if let Some(rect) = entry.as_ref().and_then(|r| r.rect)
+            && after.0.get(key) == Some(entry)
+            && first.get(&rect) == Some(&1)
+            && last.get(&rect) == Some(&1)
+            && let Some(Some(area)) = buttons.get(&rect)
+        {
+            result[*area] += 1;
+        }
+    }
+    result
+}
+
+pub fn links() -> String {
+    // MSAA и оболочка должны отдавать координаты в физических пикселях.
+    #[link(name = "shcore")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwareness(value: i32) -> i32;
+        fn GetProcessDpiAwareness(process: *mut c_void, value: *mut i32) -> i32;
+    }
+    // SAFETY: вызывается до инициализации COM в отдельном процессе без окон.
+    unsafe {
+        let mut current = 0;
+        if SetProcessDpiAwareness(2) < 0
+            && (GetProcessDpiAwareness(std::ptr::null_mut(), &mut current) < 0 || current != 2)
+        {
+            return crate::report::Report::unavailable("dpi");
+        }
+    }
+    let Some(before) = snapshot() else {
+        return crate::report::Report::unavailable("interface");
+    };
+    let areas = [false, true].map(crate::windows::geometry);
+    let Some(after) = snapshot() else {
+        return crate::report::Report::unavailable("interface");
+    };
+    let [main, overflow] = matches(&before, &after, areas);
+    format!("status=matched main={main} overflow={overflow}")
+}
+
+#[test]
+fn unique_stable_rectangles_only() {
+    let rect = [-24, 0, 0, 24];
+    let mut a = Snapshot::default();
+    a.add(12, 1, [0; 16], Some(rect), 5);
+    let mut b = Snapshot::default();
+    b.add(12, 1, [0; 16], Some(rect), 5);
+    let area = || [vec![rect], vec![]];
+    assert_eq!(matches(&a, &b, area()), [1, 0]);
+    assert_eq!(matches(&a, &b, [vec![rect], vec![rect]]), [0, 0]);
+    b.add(13, 2, [0; 16], Some(rect), 6);
+    assert_eq!(matches(&a, &b, area()), [0, 0]);
+    for (r, pid) in [(rect, 6), ([0, 0, 24, 24], 5), ([0; 4], 5)] {
+        let mut c = Snapshot::default();
+        c.add(12, 1, [0; 16], Some(r), pid);
+        assert_eq!(matches(&a, &c, area()), [0, 0]);
+        if r == [0; 4] {
+            assert_eq!(matches(&c, &c, [vec![r], vec![]]), [0, 0]);
+        }
+    }
 }

@@ -7,6 +7,7 @@ pub struct Counts {
 
 #[derive(Default)]
 pub struct Report {
+    pub bounds: [Vec<[i32; 4]>; 2],
     pub container: bool,
     pub uia: Counts,
     pub msaa: Counts,

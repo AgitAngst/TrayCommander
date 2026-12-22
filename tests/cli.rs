@@ -9,7 +9,26 @@ fn invalid_argument() {
     let out = Command::new(EXE).arg("--private-name").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"Usage: tray-commander --probe | --owners | [--portable] (--preview | --import FILE | --export FILE)\n");
+    assert_eq!(out.stderr, b"Usage: tray-commander --probe | --owners | --links | [--portable] (--preview | --import FILE | --export FILE)\n");
+}
+
+#[test]
+fn links_report() {
+    let out = Command::new(EXE).arg("--links").output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success());
+    if text == "source=none status=unavailable reason=interface\n"
+        || text == "source=none status=unavailable reason=dpi\n"
+    {
+        return;
+    }
+    let (main, overflow) = text
+        .trim()
+        .strip_prefix("status=matched main=")
+        .unwrap()
+        .split_once(" overflow=")
+        .unwrap();
+    assert!(main.parse::<usize>().is_ok() && overflow.parse::<usize>().is_ok());
 }
 
 #[test]

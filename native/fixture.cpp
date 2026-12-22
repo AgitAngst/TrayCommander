@@ -6,6 +6,7 @@
 #include <oleacc.h>
 #include <wrl/client.h>
 #include <cwchar>
+#include <cstdio>
 
 static constexpr wchar_t CLASS_NAME[] = L"TrayCommander.TestOwner";
 static constexpr UINT CALLBACK_ID = WM_APP + 14;
@@ -89,10 +90,13 @@ static int testIconState() {
             IID_PPV_ARGS(&a))) || !a) continue;
         long count = 0;
         a->get_accChildCount(&count);
-        for (long j = 1; j <= count && j <= 4096; ++j) {
+        for (long j = 0; j < count && j < 4096; ++j) {
             VARIANT id{}, state{};
-            id.vt = VT_I4;
-            id.lVal = j;
+            long got = 0;
+            if (AccessibleChildren(a.Get(), j, 1, &id, &got) != S_OK || got != 1 || id.vt != VT_I4) {
+                VariantClear(&id);
+                continue;
+            }
             BSTR name = nullptr;
             bool found = a->get_accName(id, &name) == S_OK && name &&
                 wcscmp(name, testName) == 0;
@@ -121,6 +125,8 @@ static bool reached(int expected, int state = -1) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
     } while (GetTickCount64() < until);
+    fprintf(stderr,"fixture: expected count=%d state=%d, observed count=%d state=%d\n",
+        expected, state, total(), testIconState());
     return false;
 }
 

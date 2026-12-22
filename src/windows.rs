@@ -5,7 +5,12 @@ unsafe extern "C" {
     fn probe_job() -> RawHandle;
     fn probe_assign(job: RawHandle, process: RawHandle) -> i32;
     fn probe_build() -> u32;
-    fn probe_scan(overflow: i32, ctx: RawHandle, emit: extern "C" fn(RawHandle, u32, i32));
+    fn probe_scan(
+        overflow: i32,
+        ctx: RawHandle,
+        emit: extern "C" fn(RawHandle, u32, i32),
+        bounds: Option<extern "C" fn(RawHandle, u32, *const [i32; 4])>,
+    );
 }
 
 pub(crate) struct Job(OwnedHandle);
@@ -45,6 +50,20 @@ extern "C" fn emit(ctx: RawHandle, source: u32, action: i32) {
 }
 
 pub fn scan(overflow: bool) -> String {
+    read(overflow, false).render()
+}
+
+extern "C" fn bounds(ctx: RawHandle, source: u32, rect: *const [i32; 4]) {
+    // SAFETY: прямоугольник прочитан до возврата в SDK; контекст принадлежит read.
+    unsafe { (*ctx.cast::<Report>()).bounds[usize::from(source == 2)].push(*rect) }
+}
+
+pub(crate) fn geometry(overflow: bool) -> Vec<[i32; 4]> {
+    let mut report = read(overflow, true);
+    std::mem::take(&mut report.bounds[usize::from(report.msaa.buttons > report.uia.buttons)])
+}
+
+fn read(overflow: bool, positions: bool) -> Report {
     let mut report = Report::default();
     // SAFETY: код SDK синхронно возвращает непрозрачный указатель только в emit.
     unsafe {
@@ -52,9 +71,10 @@ pub fn scan(overflow: bool) -> String {
             overflow.into(),
             std::ptr::from_mut(&mut report).cast(),
             emit,
+            positions.then_some(bounds),
         )
     };
-    report.render()
+    report
 }
 
 #[cfg(test)]

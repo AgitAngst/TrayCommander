@@ -87,7 +87,7 @@ public:
     }
 };
 
-using Emit = void (*)(void*, HWND, UINT, const GUID*, int, DWORD);
+using Emit = void (*)(void*, HWND, UINT, const GUID*, const RECT*, DWORD);
 static bool readOwners(void* ctx, Emit emit) {
     const CLSID cls = {0x25DEAD04,0x1EAC,0x4911,{0x9E,0x3A,0xAD,0x0A,0x4A,0xB5,0x60,0xFD}};
     ComPtr<Tray> tray;
@@ -102,7 +102,7 @@ static bool readOwners(void* ctx, Emit emit) {
         RECT rect{};
         bool located = Shell_NotifyIconGetRect(&entry.key, &rect) == S_OK && !IsRectEmpty(&rect);
         if (entry.pid == windowPid(entry.key.hWnd))
-            emit(ctx, entry.key.hWnd, entry.key.uID, &entry.key.guidItem, located, entry.pid);
+            emit(ctx, entry.key.hWnd, entry.key.uID, &entry.key.guidItem, located ? &rect : nullptr, entry.pid);
     }
     return true;
 }

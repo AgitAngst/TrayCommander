@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Added `--links` to cross-check stable registrations against unique physical button rectangles in an isolated DPI-aware worker.
+- Excluded collapsed overflow geometry, conflicting registrations and ambiguous or empty rectangles. Kept the read-only probe independent.
+- Fixed intermittent fixture failures by reading actual MSAA child identifiers instead of assuming contiguous indexes.
+
 ## 0.3.0
 
 - Added `--preview` for process-triggered profiles, explicit profile selection, three-level groups and closed-app policies. The report counts requested placements and leaves all icons unchanged.

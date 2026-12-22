@@ -32,8 +32,13 @@ pub fn probe(exe: &Path, budget: Duration, blocked: Option<&str>) -> [String; 2]
     collect(exe, budget, blocked, AREAS)
 }
 
-pub fn owners_report(exe: &Path) -> String {
-    let [row] = collect(exe, Duration::from_secs(8), None, ["owners"]);
+pub fn owners_report(exe: &Path, links: bool) -> String {
+    let [row] = collect(
+        exe,
+        Duration::from_secs(8),
+        None,
+        [if links { "links" } else { "owners" }],
+    );
     row
 }
 

@@ -37,17 +37,18 @@ fn main() -> ExitCode {
                 println!("{area} {row}");
             }
         }
-        [arg] if arg == "--owners" => {
+        [arg] if arg == "--owners" || arg == "--links" => {
             let Ok(exe) = std::env::current_exe() else {
                 return ExitCode::FAILURE;
             };
-            println!("{}", tray_commander::owners_report(&exe));
+            println!("{}", tray_commander::owners_report(&exe, arg == "--links"));
         }
         [arg, area]
             if arg == "--worker"
                 && (area == "main"
                     || area == "overflow"
                     || area == "owners"
+                    || area == "links"
                     || area == "preview-local"
                     || area == "preview-portable") =>
         {
@@ -60,6 +61,8 @@ fn main() -> ExitCode {
                     Ok(row) => println!("{row}"),
                     Err(reason) => println!("status=unavailable reason={reason}"),
                 }
+            } else if area == "links" {
+                println!("{}", tray_commander::owners::links());
             } else if area == "owners" {
                 println!("{}", tray_commander::owners::scan());
             } else {
@@ -68,7 +71,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: tray-commander --probe | --owners | [--portable] (--preview | --import FILE | --export FILE)"
+                "Usage: tray-commander --probe | --owners | --links | [--portable] (--preview | --import FILE | --export FILE)"
             );
             return ExitCode::from(2);
         }

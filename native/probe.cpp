@@ -9,6 +9,7 @@
 using Microsoft::WRL::ComPtr;
 extern "C" NTSYSAPI NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOW);
 using Emit = void (*)(void*, unsigned, int);
+using Bounds = void (*)(void*, unsigned, const RECT*);
 
 extern "C" HANDLE probe_job() {
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
@@ -37,7 +38,7 @@ static HWND child(HWND parent, const wchar_t* name) {
 }
 
 // В классическом трее интересуют только кнопки приложений в SysPager.
-static bool classic(HWND toolbar, void* ctx, Emit emit) {
+static bool classic(HWND toolbar, void* ctx, Emit emit, Bounds bounds) {
     ComPtr<IAccessible> acc;
     if (FAILED(AccessibleObjectFromWindow(toolbar, static_cast<DWORD>(OBJID_CLIENT), IID_PPV_ARGS(&acc))) || !acc) return false;
     long count = 0;
@@ -68,9 +69,13 @@ static bool classic(HWND toolbar, void* ctx, Emit emit) {
                 bool invisible = target->get_accState(id, &state) == S_OK && state.vt == VT_I4 &&
                     (state.lVal & STATE_SYSTEM_INVISIBLE) != 0;
                 VariantClear(&state);
-                bool zero = invisible &&
-                    SUCCEEDED(target->accLocation(&x, &y, &width, &height, id)) &&
-                    width == 0 && height == 0;
+                HRESULT hr = (bounds || invisible) ? target->accLocation(&x, &y, &width, &height, id) : E_FAIL;
+                bool zero = invisible && SUCCEEDED(hr) && width == 0 && height == 0;
+                if (bounds && hr == S_OK && width > 0 && height > 0 &&
+                    x <= LONG_MAX - width && y <= LONG_MAX - height) {
+                    RECT rect{x, y, x + width, y + height};
+                    bounds(ctx, 2, &rect);
+                }
                 emit(ctx, 2, (supported ? 1 : 0) | (zero ? 2 : 0));
                 if (supported) ++actions;
             }
@@ -98,7 +103,7 @@ extern "C" bool probe_candidate(bool toolbar, bool overflow, bool button,
     return overflow || (id && wcscmp(id, L"NotifyItemIcon") == 0);
 }
 
-static void inspect(HWND root, bool toolbar, bool overflow, void* ctx, Emit emit) {
+static void inspect(HWND root, bool toolbar, bool overflow, void* ctx, Emit emit, Bounds bounds) {
     ComPtr<IUIAutomation> api;
     ComPtr<IUIAutomationElement> element;
     ComPtr<IUIAutomationCondition> all;
@@ -122,6 +127,9 @@ static void inspect(HWND root, bool toolbar, bool overflow, void* ctx, Emit emit
             ComPtr<IUnknown> pattern;
             bool supported = SUCCEEDED(item->GetCurrentPattern(UIA_InvokePatternId, &pattern)) && pattern;
             emit(ctx, 1, supported);
+            RECT rect{};
+            if (bounds && item->get_CurrentBoundingRectangle(&rect) == S_OK && !IsRectEmpty(&rect))
+                bounds(ctx, 1, &rect);
         }
         SysFreeString(cls);
         SysFreeString(id);
@@ -154,7 +162,7 @@ static HWND overflowArea(DWORD owner) {
     return best;
 }
 
-extern "C" void probe_scan(int overflow, void* ctx, Emit emit) {
+extern "C" void probe_scan(int overflow, void* ctx, Emit emit, Bounds bounds) {
     HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!shell) return;
     DWORD owner = 0, host = 0;
@@ -162,13 +170,14 @@ extern "C" void probe_scan(int overflow, void* ctx, Emit emit) {
     if (!owner) return;
     HWND area = overflow ? overflowArea(owner) : child(shell, L"TrayNotifyWnd");
     if (overflow && !area) return;
+    if (overflow && !IsWindowVisible(area)) bounds = nullptr;
     GetWindowThreadProcessId(area ? area : shell, &host);
     if (owner != host) return;
     if (area) emit(ctx, 0, 0);
     HWND toolbar = child(overflow ? area : child(area, L"SysPager"), L"ToolbarWindow32");
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
-    if (!toolbar || !classic(toolbar, ctx, emit)) {
-        inspect(toolbar ? toolbar : (overflow ? area : shell), toolbar != nullptr, overflow != 0, ctx, emit);
+    if (!toolbar || !classic(toolbar, ctx, emit, bounds)) {
+        inspect(toolbar ? toolbar : (overflow ? area : shell), toolbar != nullptr, overflow != 0, ctx, emit, bounds);
     }
     CoUninitialize();
 }
