@@ -1,0 +1,197 @@
+// Только для интеграционного теста. Не экспортируется из программы.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#include <commctrl.h>
+#include <oleacc.h>
+#include <wrl/client.h>
+
+static constexpr wchar_t CLASS_NAME[] = L"TrayCommander.TestOwner";
+static constexpr UINT CALLBACK_ID = WM_APP + 14;
+static constexpr UINT ICON_ID = 901;
+static UINT taskbarCreated;
+static unsigned events, registrations;
+
+static NOTIFYICONDATAW data(HWND window) {
+    NOTIFYICONDATAW icon{};
+    icon.cbSize = sizeof icon;
+    icon.hWnd = window;
+    icon.uID = ICON_ID;
+    return icon;
+}
+
+static bool add(HWND window) {
+    auto icon = data(window);
+    icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    icon.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    icon.uCallbackMessage = CALLBACK_ID;
+    wcscpy_s(icon.szTip, L"Tray Commander test");
+    if (!Shell_NotifyIconW(NIM_ADD, &icon)) return false;
+    ++registrations;
+    return true;
+}
+
+static bool hide(HWND window, bool hidden) {
+    auto icon = data(window);
+    icon.uFlags = NIF_STATE;
+    icon.dwStateMask = NIS_HIDDEN;
+    icon.dwState = hidden ? NIS_HIDDEN : 0;
+    return Shell_NotifyIconW(NIM_MODIFY, &icon) != FALSE;
+}
+
+static LRESULT CALLBACK handler(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == taskbarCreated) return add(window);
+    if (msg == CALLBACK_ID && wp == ICON_ID) {
+        switch (lp) {
+        case WM_LBUTTONUP: events |= 1; break;
+        case WM_LBUTTONDBLCLK: events |= 2; break;
+        case WM_RBUTTONUP: events |= 4; break;
+        default: return 0;
+        }
+        return ICON_ID;
+    }
+    return DefWindowProcW(window, msg, wp, lp);
+}
+
+static HWND child(HWND parent, const wchar_t* cls) {
+    return parent ? FindWindowExW(parent, nullptr, cls, nullptr) : nullptr;
+}
+
+// Количество кнопок на обеих классических панелях, независимо от закрепления.
+static int total() {
+    auto tray = child(FindWindowW(L"Shell_TrayWnd", nullptr), L"TrayNotifyWnd");
+    HWND bars[] = {
+        child(child(tray, L"SysPager"), L"ToolbarWindow32"),
+        child(FindWindowW(L"NotifyIconOverflowWindow", nullptr), L"ToolbarWindow32")
+    };
+    int count = 0;
+    for (auto bar : bars) {
+        DWORD_PTR result = 0;
+        if (!bar || !SendMessageTimeoutW(bar, TB_BUTTONCOUNT, 0, 0, SMTO_ABORTIFHUNG, 500, &result))
+            return -1;
+        count += static_cast<int>(result);
+    }
+    return count;
+}
+
+// У скрытой регистрации кнопка остаётся в панели, но теряет площадь.
+static int testIconState() {
+    auto tray = child(FindWindowW(L"Shell_TrayWnd", nullptr), L"TrayNotifyWnd");
+    HWND bars[] = {
+        child(child(tray, L"SysPager"), L"ToolbarWindow32"),
+        child(FindWindowW(L"NotifyIconOverflowWindow", nullptr), L"ToolbarWindow32")
+    };
+    for (auto bar : bars) {
+        Microsoft::WRL::ComPtr<IAccessible> a;
+        if (!bar || FAILED(AccessibleObjectFromWindow(bar, static_cast<DWORD>(OBJID_CLIENT),
+            IID_PPV_ARGS(&a))) || !a) continue;
+        long count = 0;
+        a->get_accChildCount(&count);
+        for (long j = 1; j <= count && j <= 4096; ++j) {
+            VARIANT id{}, state{};
+            id.vt = VT_I4;
+            id.lVal = j;
+            BSTR name = nullptr;
+            bool found = a->get_accName(id, &name) == S_OK && name &&
+                wcscmp(name, L"Tray Commander test") == 0;
+            SysFreeString(name);
+            if (!found) continue;
+            long x = 0, y = 0, w = 0, h = 0;
+            int result = -1;
+            if (a->get_accState(id, &state) == S_OK && state.vt == VT_I4) {
+                HRESULT hr = a->accLocation(&x, &y, &w, &h, id);
+                if ((state.lVal & STATE_SYSTEM_INVISIBLE) && w == 0 && h == 0) result = 0;
+                if (hr == S_OK && w > 0 && h > 0) result = 1;
+            }
+            VariantClear(&state);
+            return result;
+        }
+    }
+    return -1;
+}
+
+// Оболочка обновляет панели асинхронно. Не блокируем очередь окна владельца.
+static bool reached(int expected, int state = -1) {
+    ULONGLONG until = GetTickCount64() + 1200;
+    do {
+        if (total() == expected && (state < 0 || testIconState() == state)) return true;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    } while (GetTickCount64() < until);
+    return false;
+}
+
+extern "C" int fixture_control(HWND window, DWORD owner, bool crash) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    DWORD pid = 0;
+    wchar_t cls[80]{};
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid || pid != owner || !GetClassNameW(window, cls, ARRAYSIZE(cls)) ||
+        wcscmp(cls, CLASS_NAME) != 0) return 10;
+    int before = total();
+    if (before < 1 || !hide(window, true)) return 11;
+    if (!reached(before, 0)) return 12;
+    const UINT messages[] = {WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP};
+    for (auto msg : messages) {
+        DWORD_PTR reply = 0;
+        if (!SendMessageTimeoutW(window, CALLBACK_ID, ICON_ID, msg, SMTO_ABORTIFHUNG, 1000, &reply)
+            || reply != ICON_ID) return 13;
+    }
+    if (crash) ExitProcess(71);
+    return hide(window, false) && reached(before, 1) ? 0 : 14;
+}
+
+static int exercise(HWND window, HANDLE controller, int before, bool crash) {
+    const ULONGLONG deadline = GetTickCount64() + 6000;
+    for (;;) {
+        auto now = GetTickCount64();
+        if (now >= deadline) return 20;
+        DWORD result = MsgWaitForMultipleObjects(1, &controller, FALSE,
+            static_cast<DWORD>(deadline - now), QS_ALLINPUT);
+        if (result == WAIT_OBJECT_0) break;
+        if (result != WAIT_OBJECT_0 + 1) return 21;
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    }
+    DWORD code = 0;
+    if (!GetExitCodeProcess(controller, &code) || code != (crash ? 71u : 0u))
+        return 100 + static_cast<int>(code);
+    if (events != 7) return 22;
+    if (crash && (!reached(before + 1, 0) || !hide(window, false))) return 23;
+    if (!reached(before + 1, 1)) return 24;
+    // Имитируем утрату только своей регистрации, не перезапуская Explorer.
+    auto icon = data(window);
+    if (!Shell_NotifyIconW(NIM_DELETE, &icon) || !reached(before)) return 25;
+    SendMessageW(window, taskbarCreated, 0, 0);
+    return registrations == 2 && reached(before + 1, 1) ? 0 : 26;
+}
+
+extern "C" int fixture_owner(bool crash, void* context, HANDLE (*start)(void*, HWND)) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 8;
+    struct Cleanup { ~Cleanup() { CoUninitialize(); } } cleanup;
+    WNDCLASSW cls{};
+    cls.lpfnWndProc = handler;
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpszClassName = CLASS_NAME;
+    taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    events = registrations = 0;
+    if (!taskbarCreated || !RegisterClassW(&cls)) return 1;
+    HWND window = CreateWindowExW(0, CLASS_NAME, L"", 0, 0, 0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
+    int before = total();
+    int result = !window ? 4 : (before < 0 ? 5 : 6);
+    if (window && before >= 0 && add(window)) {
+        auto icon = data(window);
+        result = 7;
+        if (reached(before + 1, 1)) {
+            HANDLE controller = start(context, window);
+            result = controller ? exercise(window, controller, before, crash) : 3;
+        }
+        if (!Shell_NotifyIconW(NIM_DELETE, &icon) || !reached(before)) {
+            if (!result) result = 27;
+        }
+    }
+    if (window) DestroyWindow(window);
+    UnregisterClassW(CLASS_NAME, cls.hInstance);
+    return result;
+}

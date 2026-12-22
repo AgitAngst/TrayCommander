@@ -8,4 +8,8 @@ if errorlevel 1 exit /b 1
 :build
 cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Fo"%OUT_DIR%\probe.obj" native\probe.cpp
 if errorlevel 1 exit /b 1
-lib /nologo /out:"%OUT_DIR%\probe.lib" "%OUT_DIR%\probe.obj"
+cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Gy /Fo"%OUT_DIR%\owners.obj" native\owners.cpp
+if errorlevel 1 exit /b 1
+cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Gy /Fo"%OUT_DIR%\fixture.obj" native\fixture.cpp
+if errorlevel 1 exit /b 1
+lib /nologo /out:"%OUT_DIR%\probe.lib" "%OUT_DIR%\probe.obj" "%OUT_DIR%\owners.obj" "%OUT_DIR%\fixture.obj"

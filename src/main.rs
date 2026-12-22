@@ -16,15 +16,27 @@ fn main() -> ExitCode {
                 println!("{area} {row}");
             }
         }
-        [arg, area] if arg == "--worker" && (area == "main" || area == "overflow") => {
+        [arg] if arg == "--owners" => {
+            let Ok(exe) = std::env::current_exe() else {
+                return ExitCode::FAILURE;
+            };
+            println!("{}", tray_commander::owners_report(&exe));
+        }
+        [arg, area]
+            if arg == "--worker" && (area == "main" || area == "overflow" || area == "owners") =>
+        {
             let mut start = [0];
             if std::io::stdin().read_exact(&mut start).is_err() || start != [1] {
                 return ExitCode::FAILURE;
             }
-            println!("{}", windows::scan(area == "overflow"));
+            if area == "owners" {
+                println!("{}", tray_commander::owners::scan());
+            } else {
+                println!("{}", windows::scan(area == "overflow"));
+            }
         }
         _ => {
-            eprintln!("Usage: tray-commander --probe");
+            eprintln!("Usage: tray-commander --probe | --owners");
             return ExitCode::from(2);
         }
     }

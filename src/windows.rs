@@ -40,7 +40,8 @@ extern "C" fn emit(ctx: RawHandle, source: u32, action: i32) {
         }
     };
     counts.buttons += 1;
-    counts.actions += u32::from(action != 0);
+    counts.actions += u32::from(action & 1 != 0);
+    counts.zero_area += u32::from(action & 2 != 0);
 }
 
 pub fn scan(overflow: bool) -> String {
@@ -120,7 +121,7 @@ mod tests {
         let nodes = [
             ("private", false, 0),
             ("private", true, 1),
-            ("private", true, 0),
+            ("private", true, 2),
         ];
         for (_caption, live, action) in nodes {
             if live {
@@ -129,7 +130,7 @@ mod tests {
         }
         assert_eq!(
             report.render(),
-            "source=msaa status=observed buttons=2 actions=1 confirmed=0"
+            "source=msaa status=observed buttons=2 actions=1 confirmed=0 zero_area=1"
         );
     }
 

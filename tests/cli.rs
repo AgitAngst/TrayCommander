@@ -9,7 +9,24 @@ fn invalid_argument() {
     let out = Command::new(EXE).arg("--private-name").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"Usage: tray-commander --probe\n");
+    assert_eq!(out.stderr, b"Usage: tray-commander --probe | --owners\n");
+}
+
+#[test]
+fn owners_are_anonymous() {
+    let out = Command::new(EXE).arg("--owners").output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success());
+    if text == "source=none status=unavailable reason=interface\n" {
+        return;
+    }
+    let (live, located) = text
+        .trim()
+        .strip_prefix("source=traynotify status=observed live=")
+        .unwrap()
+        .split_once(" located=")
+        .unwrap();
+    assert!(located.parse::<usize>().unwrap() <= live.parse::<usize>().unwrap());
 }
 
 #[test]

@@ -2,6 +2,7 @@
 pub struct Counts {
     pub buttons: u32,
     pub actions: u32,
+    pub zero_area: u32,
 }
 
 #[derive(Default)]
@@ -33,10 +34,14 @@ impl Report {
         } else {
             return Self::unavailable("missing");
         };
-        format!(
+        let mut line = format!(
             "source={source} status={status} buttons={} actions={} confirmed=0",
             counts.buttons, counts.actions
-        )
+        );
+        if source == "msaa" {
+            line.push_str(&format!(" zero_area={}", counts.zero_area));
+        }
+        line
     }
 }
 
@@ -65,7 +70,7 @@ mod tests {
         report.uia.buttons = 1;
         assert_eq!(
             report.render(),
-            "source=msaa status=observed buttons=2 actions=1 confirmed=0"
+            "source=msaa status=observed buttons=2 actions=1 confirmed=0 zero_area=0"
         );
         report.uia = report.msaa;
         assert_eq!(

@@ -63,7 +63,15 @@ static bool classic(HWND toolbar, void* ctx, Emit emit) {
                 BSTR action = nullptr;
                 bool supported = target->get_accDefaultAction(id, &action) == S_OK && SysStringLen(action);
                 SysFreeString(action);
-                emit(ctx, 2, supported);
+                long x = 0, y = 0, width = 0, height = 0;
+                VARIANT state{};
+                bool invisible = target->get_accState(id, &state) == S_OK && state.vt == VT_I4 &&
+                    (state.lVal & STATE_SYSTEM_INVISIBLE) != 0;
+                VariantClear(&state);
+                bool zero = invisible &&
+                    SUCCEEDED(target->accLocation(&x, &y, &width, &height, id)) &&
+                    width == 0 && height == 0;
+                emit(ctx, 2, (supported ? 1 : 0) | (zero ? 2 : 0));
                 if (supported) ++actions;
             }
             VariantClear(&role);

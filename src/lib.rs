@@ -1,3 +1,4 @@
+pub mod owners;
 mod report;
 pub mod windows;
 use report::Report;
@@ -27,12 +28,26 @@ fn launch(exe: &Path, job: &windows::Job, area: &str, block: bool) -> Option<Chi
 }
 
 pub fn probe(exe: &Path, budget: Duration, blocked: Option<&str>) -> [String; 2] {
+    collect(exe, budget, blocked, AREAS)
+}
+
+pub fn owners_report(exe: &Path) -> String {
+    let [row] = collect(exe, Duration::from_secs(8), None, ["owners"]);
+    row
+}
+
+fn collect<const N: usize>(
+    exe: &Path,
+    budget: Duration,
+    blocked: Option<&str>,
+    areas: [&str; N],
+) -> [String; N] {
     let deadline = Instant::now() + budget;
-    let mut rows = AREAS.map(|_| Report::unavailable("worker"));
+    let mut rows = areas.map(|_| Report::unavailable("worker"));
     let Some(job) = windows::Job::new() else {
         return rows;
     };
-    let mut children = AREAS.map(|area| launch(exe, &job, area, blocked == Some(area)));
+    let mut children = areas.map(|area| launch(exe, &job, area, blocked == Some(area)));
     while children.iter().any(Option::is_some) && Instant::now() < deadline {
         for (slot, row) in children.iter_mut().zip(&mut rows) {
             if let Some(child) = slot
