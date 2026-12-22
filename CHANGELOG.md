@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Added `--preview` for process-triggered profiles, explicit profile selection, three-level groups and closed-app policies. The report counts requested placements and leaves all icons unchanged.
+- Added validated UTF-8 TSV imports, no-overwrite exports and separate local and portable storage. Reject invalid paths, duplicate applications, unsupported versions and files over 1 MiB.
+- Isolated the test icon by process ID to distinguish concurrent fixture runs.
+
 ## 0.2.0
 
 - Added `--owners` for bounded, anonymous registration and rectangle checks. Resolve known-folder prefixes and exclude conflicting GUIDs.

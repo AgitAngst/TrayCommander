@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <wrl.h>
 
 // Недокументированный интерфейс: только чтение в отдельном процессе.
@@ -86,7 +87,7 @@ public:
     }
 };
 
-using Emit = void (*)(void*, HWND, UINT, const GUID*, int);
+using Emit = void (*)(void*, HWND, UINT, const GUID*, int, DWORD);
 static bool readOwners(void* ctx, Emit emit) {
     const CLSID cls = {0x25DEAD04,0x1EAC,0x4911,{0x9E,0x3A,0xAD,0x0A,0x4A,0xB5,0x60,0xFD}};
     ComPtr<Tray> tray;
@@ -101,9 +102,32 @@ static bool readOwners(void* ctx, Emit emit) {
         RECT rect{};
         bool located = Shell_NotifyIconGetRect(&entry.key, &rect) == S_OK && !IsRectEmpty(&rect);
         if (entry.pid == windowPid(entry.key.hWnd))
-            emit(ctx, entry.key.hWnd, entry.key.uID, &entry.key.guidItem, located);
+            emit(ctx, entry.key.hWnd, entry.key.uID, &entry.key.guidItem, located, entry.pid);
     }
     return true;
+}
+
+// Снимок процессов даёт имена даже при отказе в чтении полного пути.
+extern "C" bool running_apps(void* ctx, void (*emit)(void*, DWORD, const wchar_t*, unsigned, bool)) {
+    HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (list == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W item{};
+    item.dwSize = sizeof item;
+    BOOL ok = Process32FirstW(list, &item);
+    while (ok) {
+        wchar_t actual[32768];
+        DWORD size = ARRAYSIZE(actual);
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, item.th32ProcessID);
+        if (process && QueryFullProcessImageNameW(process, 0, actual, &size))
+            emit(ctx, item.th32ProcessID, actual, size, true);
+        else
+            emit(ctx, item.th32ProcessID, item.szExeFile, static_cast<unsigned>(wcslen(item.szExeFile)), false);
+        if (process) CloseHandle(process);
+        ok = Process32NextW(list, &item);
+    }
+    bool complete = GetLastError() == ERROR_NO_MORE_FILES;
+    CloseHandle(list);
+    return complete;
 }
 
 extern "C" bool probe_owners(void* ctx, Emit emit) {

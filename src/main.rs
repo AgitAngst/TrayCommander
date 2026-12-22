@@ -1,11 +1,32 @@
 use std::io::Read;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 use tray_commander::{AREAS, probe, windows};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match args.as_slice() {
+    let portable = args.first().is_some_and(|s| s == "--portable");
+    match &args[usize::from(portable)..] {
+        [arg, path] if arg == "--import" || arg == "--export" => {
+            if let Err(reason) =
+                tray_commander::rules::transfer(portable, arg == "--import", Path::new(path))
+            {
+                eprintln!("Settings error: {reason}");
+                return ExitCode::FAILURE;
+            }
+            println!("Settings saved");
+        }
+        [arg] if arg == "--preview" => {
+            let Ok(exe) = std::env::current_exe() else {
+                return ExitCode::FAILURE;
+            };
+            let row = tray_commander::preview_report(&exe, portable);
+            println!("{row}");
+            if !row.starts_with("status=preview ") {
+                return ExitCode::FAILURE;
+            }
+        }
         [arg] if arg == "--probe" => {
             let Ok(exe) = std::env::current_exe() else {
                 return ExitCode::FAILURE;
@@ -23,20 +44,32 @@ fn main() -> ExitCode {
             println!("{}", tray_commander::owners_report(&exe));
         }
         [arg, area]
-            if arg == "--worker" && (area == "main" || area == "overflow" || area == "owners") =>
+            if arg == "--worker"
+                && (area == "main"
+                    || area == "overflow"
+                    || area == "owners"
+                    || area == "preview-local"
+                    || area == "preview-portable") =>
         {
             let mut start = [0];
             if std::io::stdin().read_exact(&mut start).is_err() || start != [1] {
                 return ExitCode::FAILURE;
             }
-            if area == "owners" {
+            if area == "preview-local" || area == "preview-portable" {
+                match tray_commander::rules::preview(area == "preview-portable") {
+                    Ok(row) => println!("{row}"),
+                    Err(reason) => println!("status=unavailable reason={reason}"),
+                }
+            } else if area == "owners" {
                 println!("{}", tray_commander::owners::scan());
             } else {
                 println!("{}", windows::scan(area == "overflow"));
             }
         }
         _ => {
-            eprintln!("Usage: tray-commander --probe | --owners");
+            eprintln!(
+                "Usage: tray-commander --probe | --owners | [--portable] (--preview | --import FILE | --export FILE)"
+            );
             return ExitCode::from(2);
         }
     }

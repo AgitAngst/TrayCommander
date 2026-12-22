@@ -9,7 +9,44 @@ fn invalid_argument() {
     let out = Command::new(EXE).arg("--private-name").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"Usage: tray-commander --probe | --owners\n");
+    assert_eq!(out.stderr, b"Usage: tray-commander --probe | --owners | [--portable] (--preview | --import FILE | --export FILE)\n");
+}
+
+#[test]
+fn settings_round_trip() {
+    use std::fs;
+    let folder = std::env::temp_dir().join(format!("tray-rules-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let exe = folder.join("trial.exe");
+    fs::copy(EXE, &exe).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(&exe)
+            .env("LOCALAPPDATA", &folder)
+            .current_dir(&folder)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let input = b"tray-commander:1\nselect\tauto\nprofile\tbase\t-\nprofile\ttest\tC:\\fake.exe\n";
+    fs::write(folder.join("input"), input).unwrap();
+    assert!(run(&["--portable", "--import", "input"]).status.success());
+    assert!(run(&["--portable", "--export", "backup"]).status.success());
+    assert!(!run(&["--portable", "--export", "backup"]).status.success());
+    assert!(run(&["--import", "backup"]).status.success());
+    let preview = run(&["--portable", "--preview"]);
+    let text = String::from_utf8(preview.stdout).unwrap();
+    if preview.status.success() {
+        assert!(text.starts_with("status=preview profile=1 "));
+        assert!(text.ends_with("applied=0\n"));
+    } else {
+        assert!(text.contains("reason=interface"));
+    }
+    fs::write(folder.join("bad"), b"bad").unwrap();
+    assert!(!run(&["--import", "bad"]).status.success());
+    assert!(run(&["--export", "copy"]).status.success());
+    assert_eq!(fs::read(folder.join("copy")).unwrap(), input);
+    assert_eq!(fs::read(folder.join("tray-commander.tsv")).unwrap(), input);
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

@@ -5,12 +5,14 @@
 #include <commctrl.h>
 #include <oleacc.h>
 #include <wrl/client.h>
+#include <cwchar>
 
 static constexpr wchar_t CLASS_NAME[] = L"TrayCommander.TestOwner";
 static constexpr UINT CALLBACK_ID = WM_APP + 14;
 static constexpr UINT ICON_ID = 901;
 static UINT taskbarCreated;
 static unsigned events, registrations;
+static wchar_t testName[96];
 
 static NOTIFYICONDATAW data(HWND window) {
     NOTIFYICONDATAW icon{};
@@ -25,7 +27,7 @@ static bool add(HWND window) {
     icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     icon.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
     icon.uCallbackMessage = CALLBACK_ID;
-    wcscpy_s(icon.szTip, L"Tray Commander test");
+    wcscpy_s(icon.szTip, testName);
     if (!Shell_NotifyIconW(NIM_ADD, &icon)) return false;
     ++registrations;
     return true;
@@ -93,7 +95,7 @@ static int testIconState() {
             id.lVal = j;
             BSTR name = nullptr;
             bool found = a->get_accName(id, &name) == S_OK && name &&
-                wcscmp(name, L"Tray Commander test") == 0;
+                wcscmp(name, testName) == 0;
             SysFreeString(name);
             if (!found) continue;
             long x = 0, y = 0, w = 0, h = 0;
@@ -123,6 +125,7 @@ static bool reached(int expected, int state = -1) {
 }
 
 extern "C" int fixture_control(HWND window, DWORD owner, bool crash) {
+    swprintf_s(testName, L"Tray Commander test %lu", owner);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     DWORD pid = 0;
     wchar_t cls[80]{};
@@ -168,6 +171,7 @@ static int exercise(HWND window, HANDLE controller, int before, bool crash) {
 }
 
 extern "C" int fixture_owner(bool crash, void* context, HANDLE (*start)(void*, HWND)) {
+    swprintf_s(testName, L"Tray Commander test %lu", GetCurrentProcessId());
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 8;
     struct Cleanup { ~Cleanup() { CoUninitialize(); } } cleanup;
     WNDCLASSW cls{};
