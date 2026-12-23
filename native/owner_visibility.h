@@ -9,16 +9,19 @@
 namespace tray_commander {
 inline constexpr wchar_t queryName[]=L"TrayCommander.OwnerVisibility.v1";
 inline constexpr LRESULT permission=0x544301;
+inline constexpr wchar_t transferQuery[]=L"TrayCommander.Transfer.v1";
+inline constexpr wchar_t transferToken[]=L"TrayCommander.Transfer.Token";
 
 class Visibility {
     HWND window;
     UINT id;
     bool suppressed=false;
     bool busy=false;
+    UINT_PTR token=0;
 
-    bool permitted(const wchar_t* manager) const {
+    bool permitted(const wchar_t* manager,bool transfer=false) const {
         if (!manager || !*manager) return false;
-        auto query=RegisterWindowMessageW(queryName);
+        auto query=RegisterWindowMessageW(transfer ? transferQuery : queryName);
         if (!query) return false;
         HWND panel=nullptr;
         while ((panel=FindWindowExW(nullptr,panel,L"TrayCommanderPanel",nullptr))) {
@@ -32,7 +35,7 @@ class Visibility {
             bool match=QueryFullProcessImageNameW(process,0,path,&len) &&
                 CompareStringOrdinal(path,-1,manager,-1,TRUE)==CSTR_EQUAL;
             DWORD_PTR reply=0;
-            bool granted=match && SendMessageTimeoutW(panel,query,reinterpret_cast<WPARAM>(window),0,
+            bool granted=match && SendMessageTimeoutW(panel,query,reinterpret_cast<WPARAM>(window),transfer ? static_cast<LPARAM>(token) : 0,
                 SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,250,&reply) &&
                 reply==permission && WaitForSingleObject(process,0)==WAIT_TIMEOUT;
             DWORD after=0;
@@ -44,6 +47,19 @@ class Visibility {
     }
 public:
     Visibility(HWND owner,UINT icon):window(owner),id(icon){}
+    // Для владельца с одной кнопкой на окне. Новый объект получает новое поколение.
+    bool enableTransfer() {
+        LARGE_INTEGER stamp{};
+        if (token || !QueryPerformanceCounter(&stamp) || !stamp.QuadPart) return false;
+        auto value=static_cast<UINT_PTR>(stamp.QuadPart);
+        if (!value || !SetPropW(window,transferToken,reinterpret_cast<HANDLE>(value))) return false;
+        token=value;
+        return true;
+    }
+    ~Visibility() {
+        if (token && GetPropW(window,transferToken)==reinterpret_cast<HANDLE>(token))
+            RemovePropW(window,transferToken);
+    }
     Visibility(const Visibility&)=delete;
     Visibility& operator=(const Visibility&)=delete;
 
@@ -55,7 +71,7 @@ public:
             pid!=GetCurrentProcessId()) return false;
         if (!visible) {suppressed=false;return true;}
         busy=true;
-        bool hide=permitted(manager);
+        bool hide=permitted(manager) || (token && GetPropW(window,transferToken)==reinterpret_cast<HANDLE>(token) && permitted(manager,true));
         if (hide!=suppressed) {
             NOTIFYICONDATAW data{};
             data.cbSize=sizeof(data);

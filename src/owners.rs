@@ -158,12 +158,32 @@ pub fn catalog_worker() -> std::process::ExitCode {
 }
 
 pub(crate) fn catalog() -> Option<Vec<u32>> {
+    worker(None)
+}
+
+pub(crate) fn hit(point: [i32; 2]) -> Option<Vec<u32>> {
+    let words = worker(Some(point))?;
+    (words.len() == 12).then_some(words)
+}
+
+fn worker(point: Option<[i32; 2]>) -> Option<Vec<u32>> {
     use std::{
         io::Read,
         time::{Duration, Instant},
     };
     let job = crate::windows::Job::new()?;
-    let mut child = crate::launch(&std::env::current_exe().ok()?, &job, "catalog", false)?;
+    let exe = std::env::current_exe().ok()?;
+    let mut child = if let Some([x, y]) = point {
+        use std::io::Write;
+        let mut child = crate::launch(&exe, &job, "tray-hit", true)?;
+        let mut input = child.stdin.take()?;
+        input.write_all(&[1]).ok()?;
+        input.write_all(&x.to_le_bytes()).ok()?;
+        input.write_all(&y.to_le_bytes()).ok()?;
+        child
+    } else {
+        crate::launch(&exe, &job, "catalog", false)?
+    };
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait().ok()? {
@@ -259,7 +279,7 @@ fn matches(before: &Snapshot, after: &Snapshot, areas: [Vec<Rect>; 2]) -> [usize
     result
 }
 
-pub fn links() -> String {
+fn physical_pixels() -> bool {
     // MSAA и оболочка должны отдавать координаты в физических пикселях.
     #[link(name = "shcore")]
     unsafe extern "system" {
@@ -272,8 +292,79 @@ pub fn links() -> String {
         if SetProcessDpiAwareness(2) < 0
             && (GetProcessDpiAwareness(std::ptr::null_mut(), &mut current) < 0 || current != 2)
         {
-            return crate::report::Report::unavailable("dpi");
+            return false;
         }
+    }
+    true
+}
+
+fn at_point(s: &Snapshot, [x, y]: [i32; 2]) -> Option<(&Key, &Registration)> {
+    let mut hits = s.0.iter().filter_map(|(key, entry)| {
+        let entry = entry.as_ref()?;
+        let [l, t, r, b] = entry.rect?;
+        (l <= x && x < r && t <= y && y < b).then_some((key, entry))
+    });
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
+fn identify(point: [i32; 2]) -> Option<Vec<u8>> {
+    let before = snapshot()?;
+    let (key, item) = at_point(&before, point)?;
+    let rect = item.rect?;
+    if crate::windows::geometry(false)
+        .iter()
+        .filter(|r| **r == rect)
+        .count()
+        != 1
+    {
+        return None;
+    }
+    let after = snapshot()?;
+    if at_point(&after, point)? != (key, item) {
+        return None;
+    }
+    let mut bytes = item.pid.to_le_bytes().to_vec();
+    bytes.extend(item.window.to_le_bytes());
+    let (id, guid) = match key {
+        Key::Window(_, id) => (*id, [0; 16]),
+        Key::Guid(g) => (0, *g),
+    };
+    bytes.extend(id.to_le_bytes());
+    bytes.extend(guid);
+    bytes.extend(rect.into_iter().flat_map(i32::to_le_bytes));
+    Some(bytes)
+}
+
+pub fn hit_worker() -> std::process::ExitCode {
+    use std::io::{Read, Write};
+    use std::process::ExitCode;
+    let mut bytes = [0; 8];
+    if !physical_pixels() || std::io::stdin().read_exact(&mut bytes).is_err() {
+        return ExitCode::FAILURE;
+    }
+    let point = bytes.as_chunks::<4>().0;
+    if let Some(hit) = identify([i32::from_le_bytes(point[0]), i32::from_le_bytes(point[1])])
+        && std::io::stdout().write_all(&hit).is_ok()
+    {
+        return ExitCode::SUCCESS;
+    }
+    ExitCode::FAILURE
+}
+
+#[test]
+fn overlapping_icons_are_not_drag_sources() {
+    let mut s = Snapshot::default();
+    s.add(1, 7, [0; 16], Some([-12, 1, 10, 20]), 1);
+    assert!(at_point(&s, [-12, 1]).is_some());
+    assert!(at_point(&s, [10, 1]).is_none());
+    s.add(2, 8, [0; 16], Some([-10, 1, 8, 20]), 2);
+    assert!(at_point(&s, [0, 5]).is_none());
+}
+
+pub fn links() -> String {
+    if !physical_pixels() {
+        return crate::report::Report::unavailable("dpi");
     }
     let Some(before) = snapshot() else {
         return crate::report::Report::unavailable("interface");

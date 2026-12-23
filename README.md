@@ -14,7 +14,9 @@ An experimental Windows x64 notification area panel by **AgitAngst**. Organize a
 
 The **From tray** section lists detected apps automatically. Drag a tile onto a group to save it, or choose **+ Add EXE** to add a local executable without launching it. Use **••• → Add from tray…** for manual selection. System paths, ambiguous registrations and apps already covered by rules are excluded from automatic collection. Detection depends on the Windows shell and may fail on Windows 11.
 
-**Cooperative hiding:** only an app that integrates `native/owner_visibility.h` can hide its own icon under a `hide` rule. Enable **Allow hiding until exit** in **••• → Settings… → Groups → Hide completely**. The app restores its icon if the manager exits or stops responding. For other apps use **Windows overflow → Windows taskbar settings…** and move them manually. Automatic collection leaves original registrations intact.
+**Drag from tray:** open the panel, press Ctrl+T and drag a visible icon by the clock onto the panel, a group heading or the visible Tray Commander icon. Esc cancels. Dropping on the manager keeps the current group and requests hiding when supported. Physical drag behavior and Windows 11 still need verification.
+
+**Cooperative hiding:** only an app integrating `native/owner_visibility.h` with `enableTransfer()` can automatically hide its own icon. Click its tile to request restoration. In **••• → Settings… → Groups → Hide completely**, automatic hiding is on by default for these apps. **Hide rules and drops until exit** enables legacy `hide` rules and individual drop requests. The app restores its icon if the manager exits or stops responding. For standard apps use **Windows overflow → Windows taskbar settings…** and move them manually.
 
 In `--tray`, open **••• → Settings… → Groups** to enable group hover (250, 500 or 900 ms). Click-only is the default.
 

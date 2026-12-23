@@ -44,6 +44,7 @@ fn undo(p: &mut Panel) -> Result<bool> {
     p.selected = 0;
     match p.persist(previous.clone()) {
         Ok(ok) => {
+            p.live.grants.clear();
             p.undo = None;
             p.selected = if selected < p.config.profiles.len() {
                 selected
@@ -241,6 +242,9 @@ fn rewrite(p: &mut Panel, action: i32, i: usize, value: &str) -> Result<bool> {
         p.roots.clear();
     }
     if changed {
+        if matches!(action, 20 | 22) {
+            p.live.grants.clear();
+        }
         p.approved.clear();
         p.view.path.clear();
         p.view.folded.clear();
@@ -305,6 +309,94 @@ pub(super) fn command(p: &mut Panel, action: i32, i: usize, buf: &mut [u16]) -> 
     match action {
         38 => p.live.start(),
         39 => p.live.finish(buf),
+        40 if buf.len() == 4 => {
+            let word = |n: usize| i32::from(buf[n]) | (i32::from(buf[n + 1]) << 16);
+            p.live.begin_drag([word(0), word(2)])
+        }
+        41 => {
+            p.live.cancel_drag();
+            0
+        }
+        45 | 49 if buf.len() == 6 => {
+            let token = buf[..4]
+                .iter()
+                .enumerate()
+                .fold(0u64, |v, (j, n)| v | (u64::from(*n) << (16 * j)));
+            if token == 0 {
+                return 0;
+            }
+            if p.live.grants.values().any(|v| *v == (i, token)) {
+                return 1;
+            }
+            if action == 45 {
+                return 0;
+            }
+            let pid = u32::from(buf[4]) | (u32::from(buf[5]) << 16);
+            let Some(path) = settings::process_path(pid).and_then(|s| executable(&s).ok()) else {
+                return 0;
+            };
+            i32::from(p.live.permit(profile, path, (i, token)))
+        }
+        46 => {
+            p.live.grants.clear();
+            0
+        }
+        47 | 48 => {
+            let app = if action == 47
+                && let Some(Item::Live(path)) = p.rows.get(i)
+            {
+                Some(path.clone())
+            } else {
+                p.app(i, action == 48).map(|rule| rule.app.clone())
+            };
+            let Some(app) = app else {
+                return 0;
+            };
+            if p.live.grants.remove(&app).is_some() {
+                p.live.restored.insert(app);
+                1
+            } else {
+                0
+            }
+        }
+        42..=44 => {
+            let source = match p.live.drop_path() {
+                Ok(None) => return -7,
+                Ok(Some(path)) => path,
+                Err(_) => return -8,
+            };
+            let path = source.path;
+            let group = if i == usize::MAX {
+                String::new()
+            } else if let Some(Item::Heading(path, ..)) = p.rows.get(i) {
+                path.join("/")
+            } else {
+                return -8;
+            };
+            let result = if let Some(n) = profile.rules.iter().position(|r| r.app == path) {
+                if matches!(profile.rules[n].place, Place::Hide | Place::Pin) {
+                    return -3;
+                }
+                if action != 42 {
+                    0
+                } else {
+                    let dest = if group.is_empty() {
+                        "panel".into()
+                    } else {
+                        format!("group:{group}")
+                    };
+                    groups::status(rewrite(p, 15, n, &dest))
+                }
+            } else {
+                groups::status(add(p, &path, &group))
+            };
+            if result >= 0 && action == 44 && source.token != 0 {
+                p.live.restored.remove(&path);
+                p.live.grants.insert(path, (source.window, source.token));
+                return 2;
+            }
+            result
+        }
         30..=32 => {
             let end = buf.iter().position(|v| *v == 0).unwrap_or(buf.len());
             let Ok(value) = String::from_utf16(&buf[..end]) else {

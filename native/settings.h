@@ -93,8 +93,9 @@ static void syncSettings(Panel& p) {
                 item(20,18,320,424,32,tr(L"Значки панели задач Windows…",L"Windows taskbar settings…"));
                 hint=tr(L"Выберите в Windows, какие значки оставить у часов. Перенос под стрелку выполняется вручную.",L"Choose which icons stay by the clock in Windows. Moving to overflow is manual.");
             } else {
-                toggle(18,320,tr(L"Разрешить скрытие до выхода",L"Allow hiding until exit"),p.allowHide,19);
-                hint=tr(L"Только для совместимых приложений с правилом hide. Остальные значки остаются на месте.",L"Only supported apps with a hide rule can hide their icons. Other icons stay in place.");
+                toggle(30,315,tr(L"Автоскрытие совместимых приложений",L"Auto-hide compatible apps"),p.autoHide);
+                toggle(18,352,tr(L"Правила hide и перенос до выхода",L"Hide rules and drops until exit"),p.allowHide,19);
+                hint=tr(L"Для возврата нажмите плитку. Обычные значки остаются на месте.",L"Click a tile to restore its icon. Standard icons stay in place.");
             }
         }
     } else if (p.tab==2) {
@@ -115,7 +116,8 @@ static void syncSettings(Panel& p) {
             item(9,18,286,424,38,tr(L"Не проверять автоматически",L"Disable automatic checks"),!p.checking);
         }
     }
-    item(82,18,370,424,112,*p.message ? p.message : hint);
+    bool extra=p.tab==1 && !p.demo && !p.overflow && p.tray.enabled;
+    item(82,18,extra ? 391 : 370,424,extra ? 91 : 112,*p.message ? p.message : hint);
     for (int i=1;i<100;++i) if (!seen[i]) if (HWND h=GetDlgItem(w,i+100)) ShowWindow(h,SW_HIDE);
     RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 }

@@ -75,6 +75,12 @@ static BOOL settings(UINT action,UINT size,void* data,UINT flags) {
 #define SystemParametersInfoW settings
 #define GetCursorPos position
 #define Shell_NotifyIconGetRect ::anchor
+static HWND testPanel;
+static HWND hitWindow(POINT point) {
+    if (!testPanel) return WindowFromPoint(point);
+    return point.y>=500 ? FindWindowW(L"Shell_TrayWnd",nullptr) : testPanel;
+}
+#define WindowFromPoint hitWindow
 #include "../native/panel.cpp"
 
 static void testUpdates(Panel& p) {
@@ -192,6 +198,24 @@ int main() {
     CoUninitialize();
     assert(DeleteFileW(shortcut));
     p.dpi=96;
+    testPanel=p.win;
+    p.tray.registered[0]=true;
+    p.group=[](void*,int action,size_t,wchar_t*,size_t){return action==40 ? 1 : 0;};
+    for (int target:{100,510,600}) {
+        SetCapture(p.win);
+        p.transfer=1;
+        MSG down{p.win,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(400,510)};
+        MSG up{p.win,WM_LBUTTONUP,0,MAKELPARAM(target,target)};
+        assert(transferMessage(p,down) && p.transfer==2);
+        assert(transferMessage(p,up));
+        if (target==600) assert(!p.transfer);
+        else assert(p.transfer==3 && p.transferIcon==(target==510));
+        cancelTransfer(p);
+        assert(!GetCapture());
+    }
+    p.group=nullptr;
+    p.tray.registered[0]=false;
+    testPanel=nullptr;
     assert(fitDpi({-1920,0,0,1080},192)==192);
     assert(fitDpi({0,0,800,630},192)==144);
     assert(fitDpi({0,0,450,900},192)==120);

@@ -22,9 +22,10 @@ def check(folder, manager, fixture, scenario):
     shutil.copyfile(manager, app)
     shutil.copyfile(fixture, test)
     (folder / "tray-commander.update").write_text("off")
+    auto=scenario.startswith("auto")
     (folder / "tray-commander.tsv").write_text(
-        f"tray-commander:1\nselect\tbase\nprofile\tbase\t-\napp\t{test}\thide\tremember\n",
-        encoding="utf8")
+        "tray-commander:1\nselect\tbase\nprofile\tbase\t-\n"+
+        ("" if auto else f"app\t{test}\thide\tremember\n"), encoding="utf8")
     log = folder / "states"
     panel = sp.Popen([app, "--portable", "--tray"], creationflags=CREATE)
     child = None
@@ -49,9 +50,10 @@ def check(folder, manager, fixture, scenario):
 
         with log.open("wb") as output:
             child = sp.Popen([test, app], stdout=output, creationflags=CREATE)
-        expect("original 1")
-        time.sleep(.65)
-        expect("original 1")
+        if not auto:
+            expect("original 1")
+            time.sleep(.65)
+            expect("original 1")
         def toggle():
             if not user.IsWindowVisible(win):
                 send(panel, win, CALLBACK, 0, (1 << 16) | 0x400)
@@ -82,8 +84,25 @@ def check(folder, manager, fixture, scenario):
                     return
                 send(panel, win, 0x100, 40)
             raise RuntimeError("Could not focus visibility command")
-        toggle()
+        if not auto:
+            toggle()
         expect("original 0")
+        if scenario=="auto-return":
+            send(panel, win, CALLBACK, 0, (1 << 16) | 0x400)
+            def tile():
+                for i in range(10,46):
+                    h=user.GetDlgItem(win,i)
+                    if not h or not user.IsWindowVisible(h):
+                        continue
+                    label=ct.create_unicode_buffer(512)
+                    user.GetWindowTextW(h,label,len(label))
+                    if label.value.lower()=="owner.exe":
+                        return i
+            wait_for(tile)
+            send(panel,win,0x111,tile())
+            expect("original 1")
+            time.sleep(.8)
+            expect("original 1")
         if scenario == "exit":
             toggle()
             expect("original 1")
@@ -116,6 +135,6 @@ def check(folder, manager, fixture, scenario):
 
 if __name__ == "__main__":
     binary, fixture = [Path(s).resolve() for s in sys.argv[1:]]
-    for case in ("exit", "crash", "replace"):
+    for case in ("exit", "crash", "replace","auto-return","auto-crash"):
         with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
             check(Path(tmp), binary, fixture, case)

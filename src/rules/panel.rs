@@ -290,6 +290,7 @@ extern "C" fn update(
     let query = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
     match action {
         1 if index < panel.config.profiles.len() => {
+            panel.live.grants.clear();
             panel.events = events::Tracker::default();
             panel.selected = index;
             panel.roots = roots(&panel.config.profiles[index]);

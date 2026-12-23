@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.0
+
+- Add a single-use Ctrl+T drag mode for visible notification icons. Drop onto the panel or a group heading to save a rule. Drop onto the manager to preserve the current group and request cooperative hiding. Escape, lost capture and a 15-second timeout cancel the gesture.
+- Check the application path, window, registration key and button geometry in isolated workers. Reject overlapping buttons and changes between checks. Keep ordinary Windows rearrangement outside drag mode.
+- Allow participating apps to opt into automatic hiding with `Visibility::enableTransfer()`. Bind permission to the registration generation. Clicking the tile requests restoration and exempts the app from automatic hiding for the session.
+- Separate automatic hiding from session permission for legacy rules and individual drops. Standard apps still require manual Windows overflow settings. The manager drop target was simulated on Windows 10; real mouse gestures and Windows 11 remain unverified.
+
 ## 3.0.0
 
 - Collect verified tray applications in the background on startup and refresh the From tray section approximately every five seconds. Honor existing profile rules and exclude the current executable, Windows directory and ambiguous owners.

@@ -81,6 +81,10 @@ def check(root, exe, shot=None):
         assert not user.IsWindowVisible(user.GetDlgItem(w, 118))
         click(28)
         assert placement.read_text() == "full" and user.IsWindowVisible(user.GetDlgItem(w, 118))
+        click(30)
+        assert (root / "tray-commander.collect-hide").read_text() == "off"
+        click(30)
+        assert (root / "tray-commander.collect-hide").read_text() == "on"
         click(15)
         assert label(82)
         if shot:

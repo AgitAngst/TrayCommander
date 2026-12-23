@@ -14,6 +14,7 @@ int wmain(int argc,wchar_t** argv) {
     HWND window=CreateWindowExW(0,CLASS_NAME,L"",0,0,0,0,0,nullptr,nullptr,cls.hInstance,nullptr);
     if (!window || !add(window)) return 3;
     tray_commander::Visibility original(window,ICON_ID);
+    if (!original.enableTransfer()) return 6;
     tray_commander::Visibility replacement(window,ICON_ID);
     bool replaced=false,quit=false;
     ULONGLONG deadline=GetTickCount64()+60000;
@@ -25,6 +26,7 @@ int wmain(int argc,wchar_t** argv) {
             else if (msg.message==REPLACE) {
                 if (!DispatchMessageW(&msg)) return 4;
                 replaced=true;
+                if (!replacement.enableTransfer()) return 7;
                 last=-2;
             } else DispatchMessageW(&msg);
         }

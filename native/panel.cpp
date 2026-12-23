@@ -70,6 +70,12 @@ struct Panel {
     UINT visibilityQuery;
     bool allowHide,scanning;
     bool overflow,collecting;
+    bool autoHide;
+    int transfer;
+    bool transferIcon;
+    UINT transferQuery;
+    size_t transferRow;
+    POINT transferStart;
     wchar_t catalogStatus;
     States states;
     Launch launch;
@@ -511,7 +517,7 @@ static void refresh(int action=0,size_t index=0,bool paging=false) {
     RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
 static void collectTray(Panel& p) {
-    if (p.demo || p.busy || p.editing || p.menu || p.drag || p.sending || p.pending ||
+    if (p.demo || p.transfer || p.busy || p.editing || p.menu || p.drag || p.sending || p.pending ||
         p.pressed || p.scanning || p.flyout || p.prefs) return;
     wchar_t status=0;
     if (!p.collecting) {
@@ -633,7 +639,10 @@ static void paintContent(HDC dc,bool transparent) {
                 tr(L"Поменять местами",L"Swap positions");
         }
     }
-    text(dc,rect(12,326,p.lines>6 && IsWindowVisible(child(Save)) ? 248 : 320,22),p.accepting ? tr(L"Перетащите EXE или ярлык · Esc — отмена",L"Drop an EXE or shortcut · Esc to cancel") :
+    text(dc,rect(12,326,p.lines>6 && IsWindowVisible(child(Save)) ? 248 : 320,22),
+        p.transfer==3 ? tr(L"Проверка значка…",L"Verifying icon…") :
+        p.transfer ? tr(L"Тяните значок от часов · Esc — отмена",L"Drag from the tray · Esc to cancel") :
+        p.accepting ? tr(L"Перетащите EXE или ярлык · Esc — отмена",L"Drop an EXE or shortcut · Esc to cancel") :
         p.drag ? hint : *name ? name : *p.status ? p.status :
         p.available ? tr(L"Доступно обновление · ••• → Настройки",L"Update available · ••• → Settings") :
         p.updateStatus<0 ? tr(L"Ошибка обновления · ••• → Настройки",L"Update failed · ••• → Settings") :
@@ -933,6 +942,7 @@ static bool watchEvents(Panel& p,bool enabled) {
 }
 #include "manage.h"
 #include "integration.h"
+#include "transfer.h"
 static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
@@ -940,6 +950,8 @@ static void choose(bool options) {
         if (!p.demo) {
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),21,p.scanning ?
                 tr(L"Чтение трея…",L"Reading tray…") : tr(L"Добавить из трея…",L"Add from tray…"));
+            AppendMenuW(m,MF_STRING|(p.scanning || p.searching ? MF_GRAYED : 0),29,
+                tr(L"Перетащить из трея\tCtrl+T",L"Drag from tray\tCtrl+T"));
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),22,tr(L"Правила приложений…",L"App rules…"));
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),23,tr(L"Управление профилями…",L"Manage profiles…"));
         }
@@ -961,6 +973,7 @@ static void choose(bool options) {
         if (n==22) {rulesMenu(p);return;}
         if (n==23) {profilesMenu(p);return;}
         if (n==24) {clearMessage(p);showSettings(p);}
+        if (n==29) beginTransfer(p);
     } else if (n==automatic) {
         follow(true);
     } else {
@@ -970,11 +983,16 @@ static void choose(bool options) {
     }
 }
 static void applyOption(Panel& p,int n) {
+        if (n==30) {
+            if (p.setting(p.model,8,p.autoHide)<0) notice(tr(L"Не удалось сохранить выбор.",L"Could not save placement."));
+            else {p.autoHide=!p.autoHide;clearTransfers(p);}
+            return;
+        }
         if (n==27 || n==28) {
             if (p.setting(p.model,7,n==27)<0) notice(tr(L"Не удалось сохранить выбор.",L"Could not save placement."));
             else {
                 p.overflow=n==27;
-                if (p.overflow) p.allowHide=false;
+                if (p.overflow) {p.allowHide=false;clearTransfers(p);}
             }
             return;
         }
@@ -982,11 +1000,12 @@ static void applyOption(Panel& p,int n) {
         if (n==18 && !p.overflow) {
             if (!p.visibilityQuery) notice(tr(L"Скрытие недоступно. Перезапустите программу.",L"Hiding unavailable. Restart the app."),MB_ICONWARNING);
             else p.allowHide=!p.allowHide;
+            if (!p.allowHide) clearTransfers(p);
             return;
         }
         if (n==19) {
-            notice(tr(L"Только приложения с поддержкой Tray Commander и правилом hide скрывают свои значки. Отключите разрешение или выйдите для возврата. Остальные значки настраиваются в Windows.",
-                L"Only apps with Tray Commander support and a hide rule hide their own icons. Turn this off or exit to restore them. Manage other icons in Windows settings."));
+            notice(tr(L"Совместимые приложения скрывают значки по правилу hide или при переносе на Tray Commander. Отключите разрешение или выйдите для возврата. Остальные значки настраиваются в Windows.",
+                L"Supported apps can hide their icons via a hide rule or a drop on Tray Commander. Turn this off or exit to restore them. Manage other icons in Windows settings."));
             return;
         }
         if (n==20) {
@@ -1173,7 +1192,13 @@ static void dispatchClick(int id,int action) {
         if (action!=3) launchApp(id);
         return;
     }
-    if (SetTimer(p.win,7,50,nullptr) && p.click(p.model,p.slots[id-First].index,action,p.flyout)==0)
+    auto index=p.slots[id-First].index;
+    wchar_t buf{};
+    if ((p.allowHide || p.autoHide) && p.group(p.model,p.flyout ? 48 : 47,index,&buf,1)==1) {
+        notice(tr(L"Запрошен возврат значка. Используйте его в трее.",L"Requested icon restoration. Use the original in the tray."));
+        return;
+    }
+    if (SetTimer(p.win,7,50,nullptr) && p.click(p.model,index,action,p.flyout)==0)
         p.sending=true;
     else {KillTimer(p.win,7);MessageBeep(MB_ICONWARNING);}
 }
@@ -1524,6 +1549,17 @@ static constexpr wchar_t residentReady[]=L"TrayCommander.Resident.Ready";
 static constexpr UINT showResident=WM_APP+74;
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     auto& p=*current;
+    if (p.transferQuery && msg==p.transferQuery) {
+        if (!lp || (!p.allowHide && !p.autoHide) || p.overflow || p.busy || p.installing || !p.tray.registered[0] ||
+            GetPropW(reinterpret_cast<HWND>(wp),tray_commander::transferToken)!=reinterpret_cast<HANDLE>(lp)) return 0;
+        DWORD pid=0;
+        GetWindowThreadProcessId(reinterpret_cast<HWND>(wp),&pid);
+        if (!pid || pid==GetCurrentProcessId()) return 0;
+        wchar_t buf[6]{};
+        memcpy(buf,&lp,sizeof(lp));
+        memcpy(buf+4,&pid,sizeof(pid));
+        return p.group(p.model,p.autoHide ? 49 : 45,wp,buf,6)==1 ? tray_commander::permission : 0;
+    }
     if (p.visibilityQuery && msg==p.visibilityQuery) {
         if (!p.allowHide || !p.tray.enabled || p.demo || p.busy || p.installing || !p.tray.registered[0]) return 0;
         DWORD pid=0;
@@ -1560,6 +1596,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         }
         break;
     case WM_CAPTURECHANGED:
+        if (p.transfer==1 || p.transfer==2) cancelTransfer(p);
         if (p.drag || p.pressed) {
             if (p.moved) cancelClick(p);
         }
@@ -1571,6 +1608,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==17) {transferTimer(p);return 0;}
         if (msg==WM_TIMER && wp==16) {collectTray(p);return 0;}
         if (msg==WM_TIMER && wp==15) {clearMessage(p);return 0;}
         if (msg==WM_TIMER && wp==14) {effectFrame(p);return 0;}
@@ -1615,6 +1653,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         if (p.tray.enabled) { hideTray(p); return 0; }
         break;
     case WM_ACTIVATE:
+        if (LOWORD(wp)==WA_INACTIVE && p.transfer) cancelTransfer(p);
         if (LOWORD(wp)!=WA_INACTIVE && p.material && p.edit && !p.flyout) {
             backdrop(p);
             InvalidateRect(w,nullptr,FALSE);
@@ -1750,6 +1789,7 @@ static bool run(Panel& p,bool visible) {
         p.accent=p.setting(p.model,4,-1)==1;
         p.material=p.setting(p.model,5,-1)==1;
         p.overflow=p.setting(p.model,7,-1)==1;
+        p.autoHide=p.setting(p.model,8,-1)==0;
     }
     if (!p.tray.enabled) {
         scalePanel(p);
@@ -1769,6 +1809,7 @@ static bool run(Panel& p,bool visible) {
         if (IsWindowVisible(p.win)) ShowWindow(p.win,SW_HIDE);
         p.tray.created=RegisterWindowMessageW(L"TaskbarCreated");
         if (!p.demo) p.visibilityQuery=RegisterWindowMessageW(tray_commander::queryName);
+        if (!p.demo) p.transferQuery=RegisterWindowMessageW(tray_commander::transferQuery);
         if (!p.tray.created || !p.tray.sync(p.win)) return false;
         if (p.tray.retry()) SetTimer(p.win,1,1000,nullptr);
         if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;
@@ -1806,6 +1847,11 @@ static bool run(Panel& p,bool visible) {
     MSG m{};
     int result;
     while ((result=GetMessageW(&m,nullptr,0,0))>0) {
+        if (p.transfer && transferMessage(p,m)) continue;
+        if (!p.prefs && m.message==WM_KEYDOWN && m.wParam=='T' && GetKeyState(VK_CONTROL)<0) {
+            beginTransfer(p);
+            continue;
+        }
         if (p.prefs && (m.hwnd==p.prefs || IsChild(p.prefs,m.hwnd))) {
             if (m.message==WM_KEYDOWN && m.wParam==VK_ESCAPE) DestroyWindow(p.prefs);
             else if (m.message==WM_KEYDOWN && m.wParam==VK_TAB)

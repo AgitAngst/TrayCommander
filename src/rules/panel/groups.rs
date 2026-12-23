@@ -35,6 +35,14 @@ impl Panel {
         self.undo = Some(std::mem::replace(&mut self.source, next));
         self.events = events::Tracker::default();
         self.config = config;
+        self.live.grants.retain(|app, _| {
+            self.config.profiles[self.selected]
+                .rules
+                .iter()
+                .any(|rule| {
+                    rule.app == *app && matches!(rule.place, Place::Panel | Place::Group(_))
+                })
+        });
         self.roots = roots(&self.config.profiles[self.selected]);
         self.rows.clear();
         Ok(true)
