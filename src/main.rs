@@ -10,6 +10,9 @@ fn main() -> ExitCode {
     let command = &args[usize::from(portable)..];
     let tray = command.first().is_some_and(|s| s == "--tray");
     match command {
+        [worker, task] if worker == "--worker" && task == "click" => {
+            return ExitCode::from(tray_commander::owners::click_worker());
+        }
         [arg, ..]
             if (command.len() == 1 && (tray || arg == "--panel" || arg == "--demo"))
                 || (tray && command.len() == 2 && command[1] == "--demo") =>

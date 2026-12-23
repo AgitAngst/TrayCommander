@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+- Route single left clicks, double clicks and context menu requests from panel tiles and group grids through the classic Windows 10 tray. Leave the original icons in place and the pointer untouched.
+- Match the executable path to a live registration and check the selected accessible button again before activation. Skip ambiguous registrations and unsupported toolbars. Never retry an uncertain action.
+- Use the Windows double-click interval and movement thresholds to separate clicks from reordering. Demo applications stay isolated.
+- Added a Windows desktop test with a separate WinForms application, event recording, a real context menu and a second icon for ambiguity checks.
+
 ## 1.3.0
 
 - Added startup and daily GitHub Releases checks in resident mode. Choose Ask before installing (default), Install automatically or Disable automatic checks. Manual checks always ask first. Resident demos check manually only.

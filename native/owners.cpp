@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <tlhelp32.h>
 #include <wrl.h>
+#include <oleacc.h>
 
 // Недокументированный интерфейс: только чтение в отдельном процессе.
 struct Item {
@@ -27,6 +28,8 @@ struct __declspec(uuid("D133CE13-3537-48BA-93A7-AFCD5D2053B4")) Tray : IUnknown 
 struct Entry {
     NOTIFYICONIDENTIFIER key;
     DWORD pid;
+    bool selected;
+    wchar_t tip[128];
 };
 
 static DWORD windowPid(HWND window) {
@@ -62,6 +65,7 @@ using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Make;
 class Snapshot final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, Callback> {
 public:
+    const wchar_t* wanted=nullptr;
     Entry entries[1024]{};
     unsigned count = 0;
     bool full = false;
@@ -82,20 +86,33 @@ public:
             full = true;
             return S_OK;
         }
-        entries[count++] = {{sizeof(NOTIFYICONIDENTIFIER), item->window, item->id, item->guid}, pid};
+        auto& entry=entries[count++];
+        entry.key={sizeof(NOTIFYICONIDENTIFIER), item->window, item->id, item->guid};
+        entry.pid=pid;
+        if (wanted) {
+            entry.selected=CompareStringOrdinal(actual,-1,wanted,-1,TRUE)==CSTR_EQUAL;
+            if (item->tip && wcsnlen(item->tip,128)<128) wcscpy_s(entry.tip,item->tip);
+        }
         return S_OK;
     }
 };
 
 using Emit = void (*)(void*, HWND, UINT, const GUID*, const RECT*, DWORD);
-static bool readOwners(void* ctx, Emit emit) {
+static ComPtr<Snapshot> capture(const wchar_t* wanted) {
     const CLSID cls = {0x25DEAD04,0x1EAC,0x4911,{0x9E,0x3A,0xAD,0x0A,0x4A,0xB5,0x60,0xFD}};
     ComPtr<Tray> tray;
-    if (FAILED(CoCreateInstance(cls, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&tray)))) return false;
+    if (FAILED(CoCreateInstance(cls, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&tray)))) return {};
     auto snapshot = Make<Snapshot>();
     ULONG cookie = 0;
-    if (!snapshot || FAILED(tray->RegisterCallback(snapshot.Get(), &cookie))) return false;
-    if (FAILED(tray->UnregisterCallback(cookie)) || snapshot->full) return false;
+    if (!snapshot) return {};
+    snapshot->wanted=wanted;
+    if (FAILED(tray->RegisterCallback(snapshot.Get(), &cookie))) return {};
+    if (FAILED(tray->UnregisterCallback(cookie)) || snapshot->full) return {};
+    return snapshot;
+}
+static bool readOwners(void* ctx, Emit emit) {
+    auto snapshot=capture(nullptr);
+    if (!snapshot) return false;
     // Не вызываем оболочку рекурсивно из обработчика уведомления.
     for (unsigned i = 0; i < snapshot->count; ++i) {
         auto entry = snapshot->entries[i];
@@ -141,3 +158,5 @@ extern "C" bool probe_owners(void* ctx, Emit emit) {
     CoUninitialize();
     return result;
 }
+
+#include "clicks.h"

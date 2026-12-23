@@ -125,6 +125,7 @@ struct Panel {
     roots: Vec<String>,
     view: View,
     rows: Vec<Item>,
+    click: Option<std::thread::JoinHandle<Option<bool>>>,
     demo: bool,
 }
 
@@ -187,6 +188,7 @@ unsafe extern "C" {
         reorder: extern "C" fn(*mut c_void, usize, usize, i32) -> i32,
         group: extern "C" fn(*mut c_void, i32, usize, *mut u16, usize) -> i32,
         detect: extern "C" fn(*mut c_void) -> i32,
+        click: extern "C" fn(*mut c_void, usize, i32, bool) -> i32,
         mode: i32,
         version: *const u16,
         demo: bool,
@@ -212,11 +214,15 @@ extern "C" fn update(
     // Список в трее не зависит от свёрнутых секций и не меняет открытую папку.
     if action == 6 {
         if let Some(root) = index.checked_sub(1).and_then(|i| panel.roots.get(i)) {
-            for rule in &panel.config.profiles[panel.selected].rules {
+            for (n, rule) in panel.config.profiles[panel.selected]
+                .rules
+                .iter()
+                .enumerate()
+            {
                 if let Place::Group(path) = &rule.place
                     && path.first() == Some(root)
                 {
-                    emit(7, 0, wide(&rule.app).as_ptr());
+                    emit(7, n, wide(&rule.app).as_ptr());
                 }
             }
         }
@@ -295,6 +301,48 @@ extern "C" fn update(
     }
 }
 
+extern "C" fn click(ctx: *mut c_void, index: usize, action: i32, flyout: bool) -> i32 {
+    // SAFETY: доступ к модели только из цикла сообщений. В поток уходит копия пути.
+    let panel = unsafe { &mut *ctx.cast::<Panel>() };
+    if action == 0 {
+        let Some(task) = panel.click.as_ref() else {
+            return -1;
+        };
+        if !task.is_finished() {
+            return 0;
+        }
+        return if panel
+            .click
+            .take()
+            .and_then(|task| task.join().ok())
+            .flatten()
+            == Some(true)
+        {
+            1
+        } else {
+            -1
+        };
+    }
+    if panel.demo || panel.click.is_some() || !(1..=3).contains(&action) {
+        return -1;
+    }
+    let n = if flyout {
+        index
+    } else if let Some(Item::App(n)) = panel.rows.get(index) {
+        *n
+    } else {
+        return -1;
+    };
+    let Some(rule) = panel.config.profiles[panel.selected].rules.get(n) else {
+        return -1;
+    };
+    let path = rule.app.clone();
+    panel.click = std::thread::Builder::new()
+        .spawn(move || crate::owners::forward(path, action as u8))
+        .ok();
+    if panel.click.is_some() { 0 } else { -1 }
+}
+
 extern "C" fn candidate(ctx: *mut c_void, name: *const u16, len: u32) -> bool {
     // SAFETY: Toolhelp передаёт имя и контекст только до возврата.
     let (list, name) = unsafe {
@@ -355,6 +403,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         selected,
         view: View::default(),
         rows: vec![],
+        click: None,
         demo,
     };
     let version = wide(env!("CARGO_PKG_VERSION"));
@@ -372,6 +421,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
                 order::reorder,
                 groups::edit,
                 detect,
+                click,
                 mode,
                 version.as_ptr(),
                 demo,
@@ -414,6 +464,7 @@ fn tray_targets() {
         selected: 0,
         view: View::default(),
         rows: vec![],
+        click: None,
         demo: true,
     };
     assert_eq!(panel.roots, ["Связь", "Устройства", "Утилиты"]);

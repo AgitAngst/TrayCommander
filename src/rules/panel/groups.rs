@@ -229,6 +229,7 @@ mod tests {
             roots: vec![],
             view: View::default(),
             rows: vec![],
+            click: None,
             demo: true,
         }
     }

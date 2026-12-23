@@ -5,6 +5,7 @@
 #include <dwmapi.h>
 #undef small
 #include <cwchar>
+#include <cstdlib>
 #include <initializer_list>
 #include <stdint.h>
 #include "tray.h"
@@ -14,6 +15,7 @@ using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
 using Reorder = int (*)(void*,size_t,size_t,int);
 using EditGroup = int (*)(void*,int,size_t,wchar_t*,size_t);
 using Detect = int (*)(void*);
+using Click = int (*)(void*,size_t,int,bool);
 using Service = int (*)(void*,int,wchar_t*);
 constexpr int automatic=1000000;
 constexpr int columns=5, capacity=columns*6;
@@ -42,6 +44,11 @@ struct Panel {
     size_t editingRow, sourceRow;
     wchar_t original[257];
     Detect detect;
+    Click click;
+    int pending, pressed;
+    POINT origin, first;
+    DWORD firstTime;
+    bool moved, right, sending;
     int mode, selected;
     int drag, drop;
     const wchar_t* version;
@@ -80,7 +87,7 @@ static void emit(int kind,size_t index,const wchar_t* text) {
         if (p.lines++/capacity!=p.page) return;
         int row=p.used++;
         HWND h=child(First+row);
-        p.slots[row]={0,7,0};
+        p.slots[row]={index,7,0};
         place(h,6+(row%columns)*40,6+(row/columns)*40,36,36);
         auto name=wcsrchr(text,L'\\')+1;
         SetWindowTextW(h,name);
@@ -223,7 +230,13 @@ static void listGroup(Panel& p) {
     if (region && !SetWindowRgn(p.win,region,FALSE)) DeleteObject(region);
     RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
+static void cancelClick(Panel& p) {
+    KillTimer(p.win,6);
+    p.pending=0;
+}
 static void hideTray(Panel& p) {
+    cancelClick(p);
+    if (GetCapture()==p.win) ReleaseCapture();
     // WM_SHOWWINDOW приходит до скрытия. Дождаться возврата из ShowWindow,
     // прежде чем менять слой, область окна и дочерние элементы.
     if (IsWindowVisible(p.win)) {
@@ -253,6 +266,8 @@ static void restoreEditor(Panel& p) {
 static void refresh(int action=0,size_t index=0,bool paging=false) {
     auto& p=*current;
     if (p.busy || p.editing) return;
+    cancelClick(p);
+    if (p.pressed) ReleaseCapture();
     if (p.drag && !paging) ReleaseCapture();
     p.busy=true;
     if (p.flyout) {
@@ -696,8 +711,35 @@ static void groupMenu(int id) {
     if (action) editGroup(action,id);
 }
 static void openTray(UINT index,bool list=false);
+static bool appButton(int id) {
+    auto& p=*current;
+    return !p.demo && id>=First && id<First+p.used &&
+        p.slots[id-First].kind==(p.flyout ? 7 : 3);
+}
+static void dispatchClick(int id,int action) {
+    auto& p=*current;
+    cancelClick(p);
+    if (!appButton(id) || p.sending || p.busy || p.menu || p.editing || !IsWindowVisible(p.win)) return;
+    if (SetTimer(p.win,7,50,nullptr) && p.click(p.model,p.slots[id-First].index,action,p.flyout)==0)
+        p.sending=true;
+    else {KillTimer(p.win,7);MessageBeep(MB_ICONWARNING);}
+}
+static void leftClick(int id,POINT pt,DWORD time) {
+    auto& p=*current;
+    if (p.pending==id && time-p.firstTime<=GetDoubleClickTime() &&
+        abs(pt.x-p.first.x)<=GetSystemMetrics(SM_CXDOUBLECLK)/2 &&
+        abs(pt.y-p.first.y)<=GetSystemMetrics(SM_CYDOUBLECLK)/2) {
+        dispatchClick(id,2);
+        return;
+    }
+    p.first=pt;
+    p.firstTime=time;
+    p.pending=id;
+    if (!SetTimer(p.win,6,GetDoubleClickTime(),nullptr)) cancelClick(p);
+}
 static void command(int id) {
     auto& p=*current;
+    if (appButton(id)) {dispatchClick(id,1);return;}
     if (p.flyout) {
         if (id==Mode || (id>=First && id<First+p.used)) openTray(p.tray.opened);
         else {
@@ -760,13 +802,43 @@ static void moveTile(size_t from,int to,int zone=0) {
 }
 static bool dragMessage(const MSG& m) {
     auto& p=*current;
+    if (p.pending && (m.message==WM_KEYDOWN || m.message==WM_MOUSEWHEEL ||
+        m.message==WM_RBUTTONDOWN || (m.message==WM_LBUTTONDOWN && m.hwnd!=child(p.pending)))) cancelClick(p);
+    if (p.pressed) {
+        if (m.message==WM_KEYDOWN || m.message==WM_MOUSEWHEEL) {
+            ReleaseCapture(); cancelClick(p); return true;
+        }
+        if (m.message!=WM_MOUSEMOVE && m.message!=UINT(p.right ? WM_RBUTTONUP : WM_LBUTTONUP)) return false;
+        POINT pt{static_cast<short>(LOWORD(m.lParam)),static_cast<short>(HIWORD(m.lParam))};
+        if (abs(pt.x-p.origin.x)>GetSystemMetrics(SM_CXDRAG) ||
+            abs(pt.y-p.origin.y)>GetSystemMetrics(SM_CYDRAG)) {
+            p.moved=true;
+            cancelClick(p);
+        }
+        if (m.message!=WM_MOUSEMOVE) {
+            int id=p.pressed;
+            bool valid=!p.moved && ChildWindowFromPoint(p.win,pt)==child(id);
+            ReleaseCapture();
+            if (valid && p.right) dispatchClick(id,3);
+            else if (valid) leftClick(id,pt,m.time);
+        }
+        return true;
+    }
     if (!p.drag) {
-        if (m.message!=WM_LBUTTONDOWN || p.searching || p.busy || p.editing || GetParent(m.hwnd)!=p.win) return false;
+        bool right=m.message==WM_RBUTTONDOWN;
+        if ((!right && m.message!=WM_LBUTTONDOWN && m.message!=WM_LBUTTONDBLCLK) ||
+            p.busy || p.editing || GetParent(m.hwnd)!=p.win) return false;
         int id=GetDlgCtrlID(m.hwnd);
-        if (!tile(id)) return false;
+        bool simple=right || p.searching || p.flyout;
+        if (simple ? !appButton(id) : !tile(id)) return false;
+        p.origin={static_cast<short>(LOWORD(m.lParam)),static_cast<short>(HIWORD(m.lParam))};
+        MapWindowPoints(m.hwnd,p.win,&p.origin,1);
+        p.moved=false;
+        p.right=right;
         SetFocus(m.hwnd);
         SetCapture(p.win);
-        if (GetCapture()!=p.win) return false;
+        if (GetCapture()!=p.win) return true;
+        if (simple) {p.pressed=id;return true;}
         p.drag=id;
         p.sourceRow=p.slots[id-First].index;
         p.sourceSection=p.slots[id-First].section;
@@ -774,6 +846,7 @@ static bool dragMessage(const MSG& m) {
         return true;
     }
     if (m.message==WM_MOUSEWHEEL) {
+        p.moved=true;
         int next=p.page+(GET_WHEEL_DELTA_WPARAM(m.wParam)>0 ? -1 : 1);
         if (next>=0 && next*6<p.lines) {
             p.page=next;
@@ -783,11 +856,17 @@ static bool dragMessage(const MSG& m) {
         return true;
     }
     if (m.message==WM_KEYDOWN || m.message==WM_SYSKEYDOWN || m.message==WM_RBUTTONDOWN) {
+        cancelClick(p);
         ReleaseCapture();
         return true;
     }
     if (m.message!=WM_MOUSEMOVE && m.message!=WM_LBUTTONUP) return false;
     POINT pt{static_cast<short>(LOWORD(m.lParam)),static_cast<short>(HIWORD(m.lParam))};
+    if (abs(pt.x-p.origin.x)>GetSystemMetrics(SM_CXDRAG) ||
+        abs(pt.y-p.origin.y)>GetSystemMetrics(SM_CYDRAG)) {
+        p.moved=true;
+        cancelClick(p);
+    }
     int id=pt.y>=0 && pt.y<px(48) && pt.x>=0 && pt.x<px(210) ? -1 : 0;
     int zone=0;
     for (int i=First;i<First+p.used;++i) {
@@ -809,7 +888,10 @@ static bool dragMessage(const MSG& m) {
     if (m.message==WM_LBUTTONUP) {
         size_t from=p.sourceRow;
         ReleaseCapture();
-        if (tile(id) && p.slots[id-First].index==from) command(id);
+        if (tile(id) && p.slots[id-First].index==from) {
+            if (p.demo) command(id);
+            else if (!p.moved && ChildWindowFromPoint(p.win,pt)==child(id)) leftClick(id,pt,m.time);
+        }
         else if (id) moveTile(from,id,zone);
     } else {
         if (p.drop!=id || p.zone!=zone) {
@@ -889,6 +971,10 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         }
         break;
     case WM_CAPTURECHANGED:
+        if (p.drag || p.pressed) {
+            if (p.moved) cancelClick(p);
+        }
+        p.pressed=0;
         if (p.drop>0) InvalidateRect(child(p.drop),nullptr,FALSE);
         p.drag=p.drop=p.zone=0;
         InvalidateRect(w,nullptr,FALSE);
@@ -896,6 +982,23 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==6) {
+            if (p.pending && !p.drag && !p.pressed && GetTickCount()-p.firstTime>=GetDoubleClickTime())
+                dispatchClick(p.pending,1);
+            return 0;
+        }
+        if (msg==WM_TIMER && wp==7 && p.sending && !p.busy) {
+            int result=p.click(p.model,0,0,false);
+            if (!result) return 0;
+            KillTimer(w,7);
+            p.sending=false;
+            if (result<0 && IsWindowVisible(w)) {
+                MessageBeep(MB_ICONWARNING);
+                wcscpy_s(p.status,tr(L"Используйте исходный значок в трее.",L"Use the original tray icon."));
+                InvalidateRect(w,nullptr,FALSE);
+            }
+            return 0;
+        }
         if (msg==WM_TIMER && wp==4) {checkUpdates(false);return 0;}
         if (msg==WM_TIMER && wp==5) {updateResult();return 0;}
         if (msg==WM_TIMER && wp==3) {motion(p);return 0;}
@@ -1131,7 +1234,7 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,int mode,const wchar_t* version,bool demo,bool tray) {
+extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,Click click,int mode,const wchar_t* version,bool demo,bool tray) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
@@ -1149,7 +1252,7 @@ extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Up
     p.model=ctx; p.update=update; p.version=version; p.demo=demo;
     p.reorder=reorder;
     p.group=group;
-    p.detect=detect; p.mode=mode;
+    p.detect=detect; p.click=click; p.mode=mode;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
     bool ok=run(p);
     if (IsWindow(p.win)) DestroyWindow(p.win);

@@ -50,6 +50,70 @@ impl Snapshot {
 type Emit = extern "C" fn(*mut c_void, usize, u32, *const [u8; 16], *const Rect, u32);
 unsafe extern "C" {
     fn probe_owners(ctx: *mut c_void, emit: Emit) -> bool;
+    fn tray_click(path: *const u16, action: i32) -> i32;
+}
+
+pub(crate) fn forward(path: String, action: u8) -> Option<bool> {
+    use std::io::Write;
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let job = crate::windows::Job::new()?;
+    let mut child = Command::new(std::env::current_exe().ok()?)
+        .args(["--worker", "click"])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if !job.assign(child.as_raw_handle()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    let mut input = child.stdin.take()?;
+    input.write_all(&[action]).ok()?;
+    input.write_all(path.as_bytes()).ok()?;
+    drop(input);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status.success());
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    // Закрытие группы завершит зависший процесс. Не повторяем действие.
+    None
+}
+
+pub fn click_worker() -> u8 {
+    use std::io::Read;
+    let mut data = Vec::new();
+    if std::io::stdin()
+        .take(131073)
+        .read_to_end(&mut data)
+        .is_err()
+        || data.len() > 131072
+    {
+        return 1;
+    }
+    let Some((&action, bytes)) = data.split_first() else {
+        return 1;
+    };
+    let Ok(path) = std::str::from_utf8(bytes) else {
+        return 1;
+    };
+    if !matches!(action, 1..=3)
+        || path.contains('\0')
+        || !std::path::Path::new(path).is_absolute()
+        || !path.to_ascii_lowercase().ends_with(".exe")
+    {
+        return 1;
+    }
+    let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
+    // SAFETY: строка пути доступна до завершения двух снимков и отправки.
+    unsafe { tray_click(wide.as_ptr(), action.into()) as u8 }
 }
 
 extern "C" fn emit(

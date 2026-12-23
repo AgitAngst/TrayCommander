@@ -115,6 +115,7 @@ mod tests {
             view,
             source,
             file: None,
+            click: None,
             demo: true,
         }
     }

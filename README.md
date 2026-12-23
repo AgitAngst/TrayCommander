@@ -2,7 +2,7 @@
 
 An experimental Windows x64 notification area panel by **AgitAngst**. Organize application rules into groups, open a group from its own tray button, and switch profiles when a program starts or exits.
 
-**Preview limitation:** tiles show configured applications. They do not launch apps, forward clicks or replace third-party tray icons. Windows decides which buttons appear next to the clock and which go under the overflow arrow.
+**Windows 10 classic tray:** click, double-click or right-click a configured tile in the panel or a numbered group. Tray Commander asks Windows to activate the matching tray button or open its menu. This requires one identifiable icon per executable. The original stays available. Apps are never launched. Demo tiles, ambiguous matches and the Windows 11 XAML tray do not forward actions.
 
 ## Try it
 
@@ -23,7 +23,7 @@ Use `--panel` or `--tray` for your own rules. Place `--portable` before the comm
 
 ## Updates
 
-Install version 1.3.0 manually once. In `--tray`, open **•••** to choose **Ask before installing** (default), **Install automatically**, or **Disable automatic checks**. Checks contact GitHub Releases at startup and daily, including previews. **Check for updates** always asks before installation. The resident demo offers manual checking only.
+If you have a version earlier than 1.3.0, install the latest executable manually once. In `--tray`, open **•••** to choose **Ask before installing** (default), **Install automatically**, or **Disable automatic checks**. Checks contact GitHub Releases at startup and daily, including previews. **Check for updates** always asks before installation. The resident demo offers manual checking only.
 
 The updater checks an RSA-3072 signature over the release tag and SHA-256 digest before replacing the executable. It needs a writable directory. It keeps a `.bak` file and rolls back if the new tray fails to start. The detached update signature is separate from Windows Authenticode. [Details](docs/updates.md).
 
