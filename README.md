@@ -10,6 +10,8 @@ An experimental Windows x64 notification area panel by **AgitAngst**. Organize a
 
 ## Try it
 
+**Cooperative hiding:** only an app that integrates `native/owner_visibility.h` can hide its own icon under a `hide` rule. Enable **Allow hiding until exit** in **•••**. The app restores its icon if the manager exits or stops responding. For other apps use **Windows taskbar settings…**. Tray Commander does not change third-party registrations directly.
+
 In `--tray`, open **•••** to enable group hover (250, 500 or 900 ms). Click-only is the default.
 
 Download `tray-commander.exe` from [Releases](https://github.com/AgitAngst/TrayCommander/releases) or build it below. Run from PowerShell:

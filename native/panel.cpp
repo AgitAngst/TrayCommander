@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include "tray.h"
 #include "group_icon.h"
+#include "owner_visibility.h"
 
 using Emit = void (*)(int, size_t, const wchar_t*);
 using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
@@ -56,6 +57,8 @@ struct Panel {
     DWORD entered, outside;
     bool preview;
     bool watching,changed,unavailable;
+    UINT visibilityQuery;
+    bool allowHide;
     States states;
     Launch launch;
     int pending, pressed;
@@ -745,6 +748,11 @@ static void choose(bool options) {
                 AppendMenuW(m,MF_STRING,17,p.unavailable ?
                     tr(L"ⓘ Уведомления недоступны",L"ⓘ Notifications unavailable") :
                     tr(L"ⓘ О событиях",L"ⓘ About events"));
+                AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(m,MF_STRING|(p.allowHide ? MF_CHECKED : 0),18,
+                    tr(L"Разрешить скрытие до выхода",L"Allow hiding until exit"));
+                AppendMenuW(m,MF_STRING,19,tr(L"ⓘ О скрытии",L"ⓘ About hiding"));
+                AppendMenuW(m,MF_STRING,20,tr(L"Значки панели задач Windows…",L"Windows taskbar settings…"));
             }
             AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             AppendMenuW(m,MF_STRING|(p.checking ? MF_GRAYED : 0),6,p.checking ?
@@ -767,6 +775,21 @@ static void choose(bool options) {
     if (options) DestroyMenu(m);
     if (!n) return;
     if (options) {
+        if (n==18) {
+            if (!p.visibilityQuery) notice(tr(L"Скрытие недоступно. Перезапустите программу.",L"Hiding unavailable. Restart the app."),MB_ICONWARNING);
+            else p.allowHide=!p.allowHide;
+            return;
+        }
+        if (n==19) {
+            notice(tr(L"Только приложения с поддержкой Tray Commander и правилом hide скрывают свои значки. Отключите разрешение или выйдите для возврата. Остальные значки настраиваются в Windows.",
+                L"Only apps with Tray Commander support and a hide rule hide their own icons. Turn this off or exit to restore them. Manage other icons in Windows settings."));
+            return;
+        }
+        if (n==20) {
+            if (reinterpret_cast<INT_PTR>(ShellExecuteW(p.win,L"open",L"ms-settings:taskbar",nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                notice(tr(L"Откройте «Параметры → Персонализация → Панель задач».",L"Open Settings → Personalization → Taskbar."),MB_ICONWARNING);
+            return;
+        }
         if (n==16) {
             bool enable=!p.watching;
             if (p.setting(p.model,1,enable)<0 || !watchEvents(p,enable))
@@ -1263,6 +1286,13 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     auto& p=*current;
+    if (p.visibilityQuery && msg==p.visibilityQuery) {
+        if (!p.allowHide || !p.tray.enabled || p.demo || p.busy || p.installing || !p.tray.registered[0]) return 0;
+        DWORD pid=0;
+        GetWindowThreadProcessId(reinterpret_cast<HWND>(wp),&pid);
+        if (!pid || pid==GetCurrentProcessId() || pid>INT_MAX) return 0;
+        return p.setting(p.model,2,static_cast<int>(pid))==1 ? tray_commander::permission : 0;
+    }
     if (p.tray.enabled && p.tray.created && msg==p.tray.created) {
         PostMessageW(w,WM_APP+72,0,0);
         return 0;
@@ -1443,6 +1473,7 @@ static bool run(Panel& p) {
         ShowWindow(p.win,SW_HIDE);
         if (IsWindowVisible(p.win)) ShowWindow(p.win,SW_HIDE);
         p.tray.created=RegisterWindowMessageW(L"TaskbarCreated");
+        if (!p.demo) p.visibilityQuery=RegisterWindowMessageW(tray_commander::queryName);
         if (!p.tray.created || !p.tray.sync(p.win)) return false;
         if (p.tray.retry()) SetTimer(p.win,1,1000,nullptr);
         if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;

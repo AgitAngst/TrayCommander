@@ -24,9 +24,51 @@ fn preference(path: &Path, values: &[&str], value: i32) -> Result<i32> {
     Ok(value)
 }
 
+fn may_hide(profile: &Profile, app: &str) -> bool {
+    profile
+        .rules
+        .iter()
+        .any(|r| r.app == app && r.place == Place::Hide)
+}
+
+fn allowed(profile: &Profile, pid: i32) -> bool {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            path: *mut u16,
+            len: *mut u32,
+        ) -> i32;
+    }
+    // SAFETY: дескриптор только для запроса пути, после проверки закрывается OwnedHandle.
+    let handle = unsafe { OpenProcess(0x1000, 0, pid as u32) };
+    if handle.is_null() {
+        return false;
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    // SAFETY: передаём размер доступного буфера в кодовых единицах UTF-16.
+    if unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len)
+    } == 0
+    {
+        return false;
+    }
+    String::from_utf16(&path[..len as usize])
+        .is_ok_and(|path| may_hide(profile, &path.to_lowercase()))
+}
+
 pub(super) extern "C" fn setting(ctx: *mut c_void, key: i32, value: i32) -> i32 {
     // SAFETY: синхронный вызов из окна панели.
     let panel = unsafe { &*ctx.cast::<Panel>() };
+    if key == 2 {
+        return i32::from(
+            !panel.demo && value > 0 && allowed(&panel.config.profiles[panel.selected], value),
+        );
+    }
     if panel.demo {
         return value.max(0);
     }
@@ -41,6 +83,15 @@ pub(super) extern "C" fn setting(ctx: *mut c_void, key: i32, value: i32) -> i32 
         _ => Err("key"),
     }
     .unwrap_or(-1)
+}
+
+#[test]
+fn hide_requires_exact_path_and_explicit_policy() {
+    let config=parse("tray-commander:1\nselect\tbase\nprofile\tbase\t-\napp\tC:\\Demo\\A.exe\thide\tremember\napp\tC:\\Demo\\B.exe\tgroup:Test\tremember\n").unwrap();
+    let p = &config.profiles[0];
+    assert!(may_hide(p, r"c:\demo\a.exe"));
+    assert!(!may_hide(p, r"c:\other\a.exe"));
+    assert!(!may_hide(p, r"c:\demo\b.exe"));
 }
 
 #[test]

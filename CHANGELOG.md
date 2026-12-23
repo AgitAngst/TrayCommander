@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0
+
+- Add cooperative icon hiding for applications that integrate the owner helper. Require an exact executable path, an active `hide` rule and **Allow hiding until exit**. The switch starts off and is unavailable in demo mode.
+- Keep all visibility changes inside the icon owner's process. The owner checks the manager path, times out after 250 ms per request and restores its icon on loss of permission. A replacement registration gets its own state.
+- Add a Windows taskbar settings shortcut for applications without integration. Tray Commander never forces those icons out of the tray.
+- Add a Windows 10 integration test with a separate icon owner. Check the actual button state after toggling permission, exiting, terminating the manager and reusing an icon ID.
+
 ## 2.1.0
 
 - Delay loading Windows libraries for file selection, accessibility, HTTP and common controls until first use.
