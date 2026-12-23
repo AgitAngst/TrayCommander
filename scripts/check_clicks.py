@@ -58,7 +58,7 @@ def wait_for(test):
         time.sleep(.05)
 
 
-def check(exe, folder):
+def check(exe, folder, xaml=False):
     app = folder / "trial.exe"
     fixture = folder / "Owner.exe"
     shutil.copyfile(exe, app)
@@ -79,7 +79,9 @@ def check(exe, folder):
         try:
             wait_for((folder / "ready").exists)
             # Дождаться окончания временного показа нового значка оболочкой.
-            time.sleep(8 if not duplicate else 1)
+            if xaml and not duplicate:
+                input("Make the Tray test icon visible next to the clock, then press Enter: ")
+            time.sleep(8 if not duplicate and not xaml else 1)
             for group in (False, True):
                 process = sp.Popen([app, "--portable", "--tray" if group else "--panel"],
                                    creationflags=CREATE)
@@ -111,11 +113,19 @@ def check(exe, folder):
                             if action == "drag":
                                 post(win, 0x200, 1, xy + 20)
                             post(win, 0x205 if right else 0x202, 0, xy)
+                        # Первый запуск процесса может занять всё отведённое ему время.
                         time.sleep(user.GetDoubleClickTime() / 1000 + .85)
+                        if not duplicate and action != "drag" and not (xaml and action == "double"):
+                            deadline = time.monotonic() + 2.5
+                            while not events.exists() and time.monotonic() < deadline:
+                                time.sleep(.05)
+                            time.sleep(.1)
                         actual = events.read_text().splitlines() if events.exists() else []
                         expected = {"drag": [], "left": ["down:Left:1", "up:Left"],
                                     "double": ["down:Left:1", "up:Left", "double", "down:Left:2", "up:Left"],
                                     "right": ["down:Right:1", "menu", "up:Right"]}[action]
+                        if xaml and action == "double":
+                            expected = []
                         if duplicate:
                             expected = []
                         if actual != expected or target.poll() is not None:
@@ -138,7 +148,14 @@ def check(exe, folder):
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("--xaml", action="store_true", help="Windows 11 with a visible XAML tray icon")
+    args = parser.parse_args()
+    if args.xaml and sys.getwindowsversion().build < 22000:
+        parser.error("The XAML tray check requires Windows 11")
     user.SetThreadDpiAwarenessContext(-4)
-    binary = Path(sys.argv[1]).resolve()
+    binary = args.exe.resolve()
     with tempfile.TemporaryDirectory(dir=binary.parent) as temp:
-        check(binary, Path(temp))
+        check(binary, Path(temp), args.xaml)

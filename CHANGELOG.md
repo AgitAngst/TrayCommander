@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+- Added an experimental Windows 11 XAML tray path for default actions and context menus on visible app icons. Kept classic Windows 10 click handling.
+- Verify the live executable registration, shell process, window, button identity, bounds, visibility and enabled state before invoking UI Automation. Reject a changed or ambiguous target.
+- Skip double-clicks on XAML buttons to avoid executing two independent commands. Leave the original tray and pointer in place.
+- Added an interactive UI Automation provider test and a Windows 11 mode for the WinForms tray test. Real Windows 11 validation is pending.
+
 ## 1.4.0
 
 - Route single left clicks, double clicks and context menu requests from panel tiles and group grids through the classic Windows 10 tray. Leave the original icons in place and the pointer untouched.

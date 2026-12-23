@@ -7,6 +7,8 @@
 #include <wrl/client.h>
 #include <cwchar>
 #include <cstdio>
+#include <wrl.h>
+#include "xaml.h"
 
 static constexpr wchar_t CLASS_NAME[] = L"TrayCommander.TestOwner";
 static constexpr UINT CALLBACK_ID = WM_APP + 14;
@@ -204,4 +206,126 @@ extern "C" int fixture_owner(bool crash, void* context, HANDLE (*start)(void*, H
     if (window) DestroyWindow(window);
     UnregisterClassW(CLASS_NAME, cls.hInstance);
     return result;
+}
+
+// Синтетическая кнопка с настоящим поставщиком UI Automation. Не обращается к трею.
+namespace {
+class TestProvider final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+    Microsoft::WRL::ChainInterfaces<IRawElementProviderSimple2,IRawElementProviderSimple>,IInvokeProvider> {
+public:
+    HWND window=nullptr;
+    LONG invoked=0,menus=0;
+    HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* out) override {
+        *out=ProviderOptions_ServerSideProvider;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** out) override {
+        return UiaHostProviderFromHwnd(window,out);
+    }
+    HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID id,IUnknown** out) override {
+        *out=nullptr;
+        if (id==UIA_InvokePatternId) {
+            *out=static_cast<IInvokeProvider*>(this);
+            AddRef();
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID id,VARIANT* out) override {
+        VariantInit(out);
+        if (id==UIA_ControlTypePropertyId) {
+            out->vt=VT_I4;
+            out->lVal=UIA_ButtonControlTypeId;
+        } else if (id==UIA_ClassNamePropertyId || id==UIA_AutomationIdPropertyId) {
+            out->vt=VT_BSTR;
+            out->bstrVal=SysAllocString(id==UIA_ClassNamePropertyId ? L"SystemTray.NormalIconView" : L"NotifyItemIcon");
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke() override { InterlockedIncrement(&invoked); return S_OK; }
+    HRESULT STDMETHODCALLTYPE ShowContextMenu() override { InterlockedIncrement(&menus); return S_OK; }
+};
+
+LRESULT CALLBACK testButton(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
+    if (msg==WM_NCCREATE)
+        SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+    auto provider=reinterpret_cast<TestProvider*>(GetWindowLongPtrW(w,GWLP_USERDATA));
+    if (msg==WM_GETOBJECT && static_cast<LONG>(lp)==UiaRootObjectId && provider) {
+        return UiaReturnRawElementProvider(w,wp,lp,provider);
+    }
+    return DefWindowProcW(w,msg,wp,lp);
+}
+
+DWORD WINAPI testClient(void* context) {
+    auto& provider=*static_cast<TestProvider*>(context);
+    if (FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 1;
+    struct Cleanup { ~Cleanup(){CoUninitialize();} } cleanup;
+    xaml::ComPtr<IUIAutomation> api;
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation8,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&api)))) return 2;
+    HWND root=GetParent(provider.window);
+    DWORD pid=GetCurrentProcessId();
+    RECT rect{};
+    if (!GetWindowRect(provider.window,&rect)) return 3;
+    auto first=xaml::find(api.Get(),root,pid,false,rect);
+    auto second=xaml::find(api.Get(),root,pid,false,rect);
+    if (!first || !second) return 4;
+    RECT moved=rect;
+    OffsetRect(&moved,1,0);
+    if (xaml::find(api.Get(),root,pid+1,false,rect) || xaml::find(api.Get(),root,pid,false,moved) ||
+        xaml::dispatch(api.Get(),first,second,pid,false,moved,1) ||
+        xaml::dispatch(api.Get(),first,second,pid,false,rect,2)) return 5;
+    if (!xaml::dispatch(api.Get(),first,second,pid,false,rect,1)) return 6;
+    if (!xaml::dispatch(api.Get(),first,second,pid,false,rect,3)) return 7;
+    auto other=reinterpret_cast<HWND>(SendMessageW(root,WM_APP+1,0,0));
+    if (!other || xaml::find(api.Get(),root,pid,false,rect)) return 12;
+    xaml::Element replacement;
+    if (api->ElementFromHandle(other,&replacement)!=S_OK || !replacement ||
+        xaml::dispatch(api.Get(),first,replacement,pid,false,rect,1)) return 13;
+    return provider.invoked==1 && provider.menus==1 ? 0 : 8;
+}
+
+LRESULT CALLBACK testRoot(HWND root,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    if (msg!=WM_APP+1) return DefSubclassProc(root,msg,wp,lp);
+    auto provider=reinterpret_cast<TestProvider*>(data);
+    provider->window=CreateWindowExW(0,L"TrayCommander.TestUIA",L"",WS_CHILD|WS_VISIBLE,
+        5,5,40,40,root,nullptr,GetModuleHandleW(nullptr),provider);
+    return reinterpret_cast<LRESULT>(provider->window);
+}
+}
+
+extern "C" int fixture_xaml() {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 9;
+    auto provider=Microsoft::WRL::Make<TestProvider>();
+    auto other=Microsoft::WRL::Make<TestProvider>();
+    WNDCLASSW cls{};
+    cls.hInstance=GetModuleHandleW(nullptr);
+    cls.lpszClassName=L"TrayCommander.TestUIA";
+    cls.lpfnWndProc=testButton;
+    if (!provider || !other || !RegisterClassW(&cls)) {CoUninitialize();return 10;}
+    HWND root=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,
+        50,50,100,100,nullptr,nullptr,cls.hInstance,nullptr);
+    HWND button=root ? CreateWindowExW(0,cls.lpszClassName,L"",WS_CHILD|WS_VISIBLE,
+        5,5,40,40,root,nullptr,cls.hInstance,provider.Get()) : nullptr;
+    provider->window=button;
+    SetWindowSubclass(root,testRoot,1,reinterpret_cast<DWORD_PTR>(other.Get()));
+    ShowWindow(root,SW_SHOWNOACTIVATE);
+    HANDLE thread=button ? CreateThread(nullptr,0,testClient,provider.Get(),0,nullptr) : nullptr;
+    DWORD result=11;
+    if (thread) {
+        while (MsgWaitForMultipleObjects(1,&thread,FALSE,INFINITE,QS_ALLINPUT)==WAIT_OBJECT_0+1) {
+            MSG m{};
+            while (PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
+        }
+        GetExitCodeThread(thread,&result);
+        CloseHandle(thread);
+    }
+    if (button) UiaDisconnectProvider(provider.Get());
+    if (other->window) UiaDisconnectProvider(other.Get());
+    if (other->invoked || other->menus) result=14;
+    RemoveWindowSubclass(root,testRoot,1);
+    DestroyWindow(root);
+    UnregisterClassW(cls.lpszClassName,cls.hInstance);
+    CoUninitialize();
+    return static_cast<int>(result);
 }

@@ -1,5 +1,7 @@
 #pragma once
 #include <commctrl.h>
+#include "xaml.h"
+extern "C" unsigned probe_build();
 
 // Выбор кнопки по MSAA. Оболочка сама формирует сообщения владельцу.
 struct Target {
@@ -65,7 +67,7 @@ static bool button(HWND bar,Target& out,bool checkHot) {
     return true;
 }
 
-static bool resolveClick(const wchar_t* path,Target& out,bool checkHot) {
+static bool registration(const wchar_t* path,Target& out) {
     auto snapshot=capture(path);
     if (!snapshot) return false;
     const Entry* app=nullptr;
@@ -90,16 +92,65 @@ static bool resolveClick(const wchar_t* path,Target& out,bool checkHot) {
         RECT other{};
         if (out.located && Shell_NotifyIconGetRect(&e.key,&other)==S_OK && EqualRect(&out.rect,&other)) return false;
     }
-    HWND main=childOf(childOf(childOf(shell,L"TrayNotifyWnd"),L"SysPager"),L"ToolbarWindow32");
+    return true;
+}
+
+static HWND classicMain(HWND shell) {
+    return childOf(childOf(childOf(shell,L"TrayNotifyWnd"),L"SysPager"),L"ToolbarWindow32");
+}
+
+static bool resolveClick(const wchar_t* path,Target& out,bool checkHot) {
+    if (!registration(path,out)) return false;
+    HWND main=classicMain(FindWindowW(L"Shell_TrayWnd",nullptr));
     HWND overflow=childOf(FindWindowW(L"NotifyIconOverflowWindow",nullptr),L"ToolbarWindow32");
     if (out.located && IsWindowVisible(main) && button(main,out,checkHot)) return true;
     return (out.located || !IsWindowVisible(overflow)) && button(overflow,out,checkHot);
+}
+
+static bool unchanged(const Target& a,const Target& b) {
+    return a.bar==b.bar && a.shell==b.shell && a.app.pid==b.app.pid &&
+        a.app.key.hWnd==b.app.key.hWnd && a.app.key.uID==b.app.key.uID && a.index==b.index &&
+        IsEqualGUID(a.app.key.guidItem,b.app.key.guidItem) && EqualRect(&a.rect,&b.rect) &&
+        a.located==b.located && !wcscmp(a.app.tip,b.app.tip) && windowPid(a.bar)==a.shell &&
+        windowPid(a.app.key.hWnd)==a.app.pid;
+}
+
+static xaml::Element resolveXaml(IUIAutomation* api,const wchar_t* path,Target& target) {
+    if (!registration(path,target) || !target.located) return {};
+    // Центр нужен лишь для выбора окна оболочки. Ввод по координатам не отправляем.
+    const auto& r=target.rect;
+    POINT center{static_cast<LONG>((LONGLONG(r.left)+r.right)/2),
+                 static_cast<LONG>((LONGLONG(r.top)+r.bottom)/2)};
+    HWND root=GetAncestor(WindowFromPoint(center),GA_ROOT);
+    if (!root || windowPid(root)!=target.shell) return {};
+    if (root==FindWindowW(L"Shell_TrayWnd",nullptr)) target.index=0;
+    else {
+        wchar_t cls[96]{};
+        if (!GetClassNameW(root,cls,ARRAYSIZE(cls)) || wcscmp(cls,L"TopLevelWindowForOverflowXamlIsland")) return {};
+        target.index=1;
+    }
+    target.bar=root;
+    return xaml::find(api,root,target.shell,target.index==1,target.rect);
+}
+
+static int xamlClick(const wchar_t* path,int action) {
+    ComPtr<IUIAutomation> api;
+    if (action==2 || CoCreateInstance(CLSID_CUIAutomation8,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&api))!=S_OK || !api)
+        return 2;
+    Target a{},b{};
+    auto first=resolveXaml(api.Get(),path,a);
+    if (!first) return 2;
+    auto second=resolveXaml(api.Get(),path,b);
+    if (!second || !unchanged(a,b)) return 3;
+    return xaml::dispatch(api.Get(),first,second,b.shell,b.index==1,b.rect,action) ? 0 : 4;
 }
 
 extern "C" int tray_click(const wchar_t* path,int action) {
     if (action<1 || action>3 || !SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         || FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 1;
     struct Cleanup { ~Cleanup(){CoUninitialize();} } cleanup;
+    if (probe_build()>=22000 && !IsWindowVisible(classicMain(FindWindowW(L"Shell_TrayWnd",nullptr))))
+        return xamlClick(path,action);
     Target a{},b{};
     if (!resolveClick(path,a,false)) return 2;
     // Временно выбираем кнопку без перемещения курсора и без захвата фокуса.
@@ -113,11 +164,7 @@ extern "C" int tray_click(const wchar_t* path,int action) {
                 SendMessageW(target.bar,TB_SETHOTITEM,previous,0);
         }
     } restore{a,old};
-    if (!resolveClick(path,b,true) || a.bar!=b.bar || a.shell!=b.shell || a.app.pid!=b.app.pid ||
-        a.app.key.hWnd!=b.app.key.hWnd || a.app.key.uID!=b.app.key.uID || a.index!=b.index ||
-        !IsEqualGUID(a.app.key.guidItem,b.app.key.guidItem) || !EqualRect(&a.rect,&b.rect) ||
-        a.located!=b.located || wcscmp(a.app.tip,b.app.tip) || windowPid(a.bar)!=a.shell ||
-        windowPid(a.app.key.hWnd)!=a.app.pid || SendMessageW(a.bar,TB_GETHOTITEM,0,0)!=a.index) return 3;
+    if (!resolveClick(path,b,true) || !unchanged(a,b) || SendMessageW(a.bar,TB_GETHOTITEM,0,0)!=a.index) return 3;
     DWORD_PTR result{};
     // Пробел — одиночное действие, Enter — полный двойной щелчок.
     if (action==1) {

@@ -6,12 +6,20 @@ use std::process::{Child, Command, Stdio};
 use tray_commander::windows;
 
 unsafe extern "C" {
+    fn fixture_xaml() -> i32;
     fn fixture_owner(
         crash: bool,
         ctx: RawHandle,
         start: extern "C" fn(RawHandle, usize) -> RawHandle,
     ) -> i32;
     fn fixture_control(window: usize, owner: u32, crash: bool) -> i32;
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop for a temporary UI Automation provider"]
+fn xaml_provider() {
+    // SAFETY: стенд создаёт и уничтожает только собственное тестовое окно.
+    assert_eq!(unsafe { fixture_xaml() }, 0);
 }
 
 struct Run {
