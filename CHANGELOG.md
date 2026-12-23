@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+- Defer resident panel controls, fonts and initial layout until the first opening. Continue registering group shortcuts and following process triggers while the panel has never been shown.
+- Added a Windows x64 measurement script covering idle, visible and hidden states for demo and portable automatic profiles. Documented private memory, single-core CPU time and remaining budget overruns.
+
 ## 0.8.0
 
 - Added automatic profile switching to resident mode. Check configured process names every five seconds while the panel is hidden, verify full executable paths and select the first matching profile in file order. Refresh tray shortcuts on changes.

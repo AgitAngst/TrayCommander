@@ -213,6 +213,10 @@ extern "C" fn update(
     for (i, name) in panel.roots.iter().enumerate() {
         emit(5, i + 1, wide(label(name, translate)).as_ptr());
     }
+    if action == 5 {
+        emit(1, panel.selected, wide("").as_ptr());
+        return;
+    }
     for (i, profile) in panel.config.profiles.iter().enumerate() {
         let name = if profile.name == "base" {
             if en { "Default" } else { "Основной" }

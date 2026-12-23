@@ -60,6 +60,8 @@ static void emit(int kind,size_t index,const wchar_t* text) {
         return;
     }
     if (kind<2) {
+        if (kind) p.selected=static_cast<int>(index);
+        if (!p.edit) return;
         wchar_t escaped[520]{};
         int n=0;
         for (auto s=text; *s && n<518; ++s) {
@@ -68,13 +70,13 @@ static void emit(int kind,size_t index,const wchar_t* text) {
         }
         AppendMenuW(p.profiles,MF_STRING | (kind && p.mode!=1 ? MF_CHECKED : 0),index+1,escaped);
         if (kind) {
-            p.selected=static_cast<int>(index);
             wchar_t title[300];
             swprintf_s(title,L"%s%s  ▾",p.mode==1 ? tr(L"Авто · ",L"Auto · ") : L"",text);
             SetWindowTextW(child(Profile),title);
         }
         return;
     }
+    if (!p.edit) return;
     bool app=kind==3;
     if (!app || !p.column) ++p.lines;
     int line=p.lines-1, col=p.column;
@@ -92,6 +94,12 @@ static void refresh(int action=0,size_t index=0) {
     if (p.busy) return;
     if (p.drag) ReleaseCapture();
     p.busy=true;
+    if (!p.edit) {
+        p.tray.count=0;
+        p.update(p.model,action==1 ? 1 : 5,index,L"",0,p.en,emit);
+        p.busy=false;
+        return;
+    }
     if (action==1 || action==2 || action==4) {
         SetWindowTextW(p.edit,L"");
         p.searching=false;
@@ -363,8 +371,10 @@ static bool dragMessage(const MSG& m) {
     }
     return true;
 }
+static bool prepare(Panel& p);
 static void openTray(UINT index) {
     auto& p=*current;
+    if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
     p.page=0;
     p.tray.opened=index;
     p.tray.recent=false;
@@ -498,6 +508,14 @@ static bool controls(Panel& p) {
     SetWindowTextW(child(Next),L"›");
     return true;
 }
+static bool prepare(Panel& p) {
+    p.busy=true;
+    p.font=font(14); p.bold=font(14,true); p.small=font(12);
+    theme();
+    bool ok=controls(p);
+    p.busy=false;
+    return ok;
+}
 static bool run(Panel& p) {
     WNDCLASSW cls{};
     cls.lpfnWndProc=proc;
@@ -510,13 +528,11 @@ static bool run(Panel& p) {
     p.dpi=static_cast<int>(GetDpiForSystem());
     if (work.bottom-work.top<px(420) || work.right-work.left<px(360))
         p.dpi=min((work.bottom-work.top)*96/420,(work.right-work.left)*96/360);
-    p.font=font(14); p.bold=font(14,true); p.small=font(12);
-    theme();
     p.busy=true;
     p.win=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,cls.lpszClassName,L"Tray Commander",
         WS_POPUP|WS_CLIPCHILDREN,work.right-px(352),work.bottom-px(412),px(344),px(404),
         nullptr,nullptr,cls.hInstance,nullptr);
-    if (!p.win || !controls(p)) return false;
+    if (!p.win || (!p.tray.enabled && !prepare(p))) return false;
     p.busy=false;
     refresh();
     if (p.tray.enabled) {
