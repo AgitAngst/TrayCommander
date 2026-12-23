@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0
+
+- Delay loading Windows libraries for file selection, accessibility, HTTP and common controls until first use.
+- Release child windows, fonts, menu handles and cached rows after the panel has been hidden for three seconds. Keep quick switches warm and recreate controls on demand.
+- Filter process names from a bounded snapshot before opening candidate processes. Fall back to Toolhelp if Windows returns an unsupported layout or the buffer cannot be allocated.
+- Disable automatic update checks in the portable benchmark so network requests no longer distort the results.
+
 ## 2.0.0
 
 - Enable group event counters in the tray panel options. Detect application starts and exits in the active profile and its nested groups. The initial snapshot does not count as activity.

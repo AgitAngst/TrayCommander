@@ -11,6 +11,13 @@ fn main() {
     assert!(status.success());
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=probe");
+    // Редкие функции не должны загружать свои библиотеки в простой фоновой панели.
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        println!("cargo:rustc-link-lib=delayimp");
+        for dll in ["comdlg32", "oleacc", "winhttp", "comctl32"] {
+            println!("cargo:rustc-link-arg-bin=tray-commander=/DELAYLOAD:{dll}.dll");
+        }
+    }
     for lib in [
         "user32",
         "comctl32",

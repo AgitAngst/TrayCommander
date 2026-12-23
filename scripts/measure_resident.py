@@ -74,6 +74,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=exe.parent) as folder:
         app = Path(folder) / "panel.exe"
         shutil.copyfile(exe, app)
+        # Сетевой запрос при запуске и обновление не должны искажать замер.
+        app.with_name("tray-commander.update").write_text("off")
         app.with_name("tray-commander.tsv").write_text(
             "tray-commander:1\nselect\tauto\nprofile\tbase\t-\n"
             f"profile\tTest\t{app}\napp\tC:\\Demo\\A.exe\tgroup:Apps\tremember\n",

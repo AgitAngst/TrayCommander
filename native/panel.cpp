@@ -297,6 +297,26 @@ static void stopHover(Panel& p) {
     p.waiting=p.outside=0;
     p.preview=false;
 }
+static void releaseControls(Panel& p) {
+    KillTimer(p.win,11);
+    if (!p.edit || IsWindowVisible(p.win) || p.busy || p.menu || p.editing || p.sending) return;
+    p.busy=true;
+    clearIcons(p);
+    for (int i=1;i<First+Slots;++i) DestroyWindow(child(i));
+    if (p.profiles) DestroyMenu(p.profiles);
+    p.profiles=nullptr;
+    DeleteObject(p.field); DeleteObject(p.font); DeleteObject(p.bold); DeleteObject(p.small);
+    p.field=nullptr;
+    p.font=p.bold=p.small=nullptr;
+    p.edit=nullptr;
+    p.used=p.hover=0;
+    p.searching=false;
+    p.update(p.model,11,0,L"",0,p.en,emit);
+    // Вернуть Windows незанятые страницы кучи, не вытесняя рабочую память окна.
+    HEAP_OPTIMIZE_RESOURCES_INFORMATION compact{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,0};
+    HeapSetInformation(GetProcessHeap(),HeapOptimizeResources,&compact,sizeof(compact));
+    p.busy=false;
+}
 static void hideTray(Panel& p) {
     stopHover(p);
     KillTimer(p.win,8);
@@ -311,6 +331,7 @@ static void hideTray(Panel& p) {
         p.busy=busy;
     }
     clearIcons(p);
+    if (p.edit) SetTimer(p.win,11,3000,nullptr);
     if (!p.flyout) return;
     KillTimer(p.win,3);
     p.animating=false;
@@ -1109,6 +1130,7 @@ static void openTray(UINT index,bool list,bool preview) {
     auto& p=*current;
     if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
     hideTray(p);
+    KillTimer(p.win,11);
     if (list && index) {
         p.flyout=true;
         p.searching=false;
@@ -1267,6 +1289,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==11) {releaseControls(p);return 0;}
         if (msg==WM_TIMER && wp==10) {
             if (p.watching && !p.menu && !p.busy && !p.editing && !p.drag)
                 readEvents(p,8,p.flyout && IsWindowVisible(w) ? p.tray.opened : 0);

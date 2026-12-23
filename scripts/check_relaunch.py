@@ -141,7 +141,8 @@ def check(folder, group):
             else:
                 wait_for(lambda: user.GetDlgItem(h, button))
                 post(h, 0x111, button, user.GetDlgItem(h, button))
-            wait_for(lambda: not dialog())
+            # Следующее предупреждение может открыться до возврата в стенд.
+            wait_for(lambda: dialog() != h)
 
         activate()
         answer(7)  # Нет

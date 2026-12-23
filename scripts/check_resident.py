@@ -161,6 +161,13 @@ def check(exe):
         rows(1)
         post(0x10)  # WM_CLOSE
         rows(0)
+        time.sleep(3.3)
+        if user.GetDlgItem(w, 10):
+            raise RuntimeError("Hidden controls still allocated")
+        post(CALLBACK, 0, (2 << 16) | 0x400)
+        rows(1)
+        post(0x10)
+        rows(0)
         registrations(2)
         post(CALLBACK, 0, (2 << 16) | 0x7B)  # WM_CONTEXTMENU
         for key in (40, 40, 40, 40, 40, 13):  # Выход после настроек кнопки

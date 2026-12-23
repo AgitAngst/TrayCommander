@@ -231,6 +231,10 @@ extern "C" fn update(
 ) {
     // SAFETY: show_panel передаёт контекст и строку на время одного вызова без вложенности.
     let panel = unsafe { &mut *ctx.cast::<Panel>() };
+    if action == 11 {
+        panel.rows = Vec::new();
+        return;
+    }
     if (8..=10).contains(&action) {
         events::update(panel, action, index, emit);
         return;
@@ -377,7 +381,7 @@ extern "C" fn click(ctx: *mut c_void, index: usize, action: i32, flyout: bool) -
 }
 
 extern "C" fn candidate(ctx: *mut c_void, name: *const u16, len: u32) -> bool {
-    // SAFETY: Toolhelp передаёт имя и контекст только до возврата.
+    // SAFETY: обработчик снимка передаёт имя и контекст только до возврата.
     let (list, name) = unsafe {
         (
             &*ctx.cast::<Processes>(),

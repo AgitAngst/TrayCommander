@@ -1,4 +1,6 @@
 """Проверка автоматического профиля в отдельной portable-копии Windows 10."""
+import ctypes as ct
+from ctypes import wintypes as wt
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +19,7 @@ def check(exe):
         for path in (panel, trigger):
             shutil.copyfile(exe, path)
         file = panel.with_name("tray-commander.tsv")
+        panel.with_name("tray-commander.update").write_text("off")
         file.write_text("tray-commander:1\nselect\tauto\nprofile\tbase\t-\n"
                         f"profile\tTest\t{trigger}\napp\tC:\\Demo\\A.exe\tgroup:Apps\tremember\n",
                         encoding="utf8")
@@ -43,7 +46,15 @@ def check(exe):
                 for _ in range(index):
                     post(0x100, 40)
                 post(0x100, 13)
+                if index == 3:
+                    label = ct.create_unicode_buffer(256)
+                    user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+                    user.SendMessageW(user.GetDlgItem(window, 4), 13, 256, ct.addressof(label))
+                    if not label.value.startswith(("Auto", "Авто")):
+                        raise RuntimeError("Automatic selection was not enabled")
                 post(0x100, 27)
+                if user.IsWindowVisible(window):
+                    raise RuntimeError("Panel did not close after profile selection")
 
             expect(1)
             # Этот процесс ждёт стартовый байт и не обращается к оболочке.
@@ -61,6 +72,14 @@ def check(exe):
             time.sleep(5.4)
             expect(1)
             post(CALLBACK, 0, (1 << 16) | 0x7B)
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                popup = user.FindWindowExW(None, None, "#32768", None)
+                if popup and owner(popup) == proc.pid and user.IsWindowVisible(popup):
+                    break
+                time.sleep(.03)
+            else:
+                raise RuntimeError("Tray menu did not open")
             for key in (40, 40, 13):
                 post(0x100, key)
             if proc.wait(timeout=4) or original != file.read_bytes():

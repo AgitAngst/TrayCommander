@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
+#include <winternl.h>
 #include <wrl.h>
 #include <oleacc.h>
 
@@ -124,9 +125,54 @@ static bool readOwners(void* ctx, Emit emit) {
     return true;
 }
 
+// В частых проверках читаем имена одним запросом, без Process32Next для каждого PID.
+// При несовместимой структуре или нехватке памяти остаётся обычный Toolhelp.
+static bool filteredApps(void* ctx,void (*emit)(void*,DWORD,const wchar_t*,unsigned,bool),
+                         bool (*candidate)(void*,const wchar_t*,unsigned)) {
+    ULONG size=0;
+    constexpr NTSTATUS mismatch=static_cast<NTSTATUS>(0xc0000004L);
+    if (NtQuerySystemInformation(SystemProcessInformation,nullptr,0,&size)!=mismatch ||
+        !size || size>16*1024*1024) return false;
+    size+=65536;
+    auto base=static_cast<BYTE*>(VirtualAlloc(nullptr,size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    if (!base) return false;
+    struct Buffer {BYTE* ptr;~Buffer(){VirtualFree(ptr,0,MEM_RELEASE);}} buffer{base};
+    ULONG used=0;
+    if (NtQuerySystemInformation(SystemProcessInformation,base,size,&used)!=0 || used>size) return false;
+    // Валидируем весь снимок до передачи первого совпадения.
+    for (int pass=0;pass<2;++pass) {
+        ULONG offset=0;
+        for (;;) {
+            if (used-offset<sizeof(SYSTEM_PROCESS_INFORMATION)) return false;
+            auto item=reinterpret_cast<const SYSTEM_PROCESS_INFORMATION*>(base+offset);
+            auto name=item->ImageName;
+            auto pid=HandleToULong(item->UniqueProcessId);
+            auto len=name.Length/sizeof(wchar_t);
+            if (pid && (!len || name.Length%2 || name.Length>used ||
+                reinterpret_cast<UINT_PTR>(name.Buffer)-reinterpret_cast<UINT_PTR>(base)>used-name.Length ||
+                reinterpret_cast<UINT_PTR>(name.Buffer)%2)) return false;
+            if (pass && pid && candidate(ctx,name.Buffer,static_cast<unsigned>(len))) {
+                wchar_t path[32768];
+                DWORD length=ARRAYSIZE(path);
+                auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+                if (process && QueryFullProcessImageNameW(process,0,path,&length))
+                    emit(ctx,pid,path,length,true);
+                else emit(ctx,pid,name.Buffer,static_cast<unsigned>(len),false);
+                if (process) CloseHandle(process);
+            }
+            auto step=item->NextEntryOffset;
+            if (!step) break;
+            if (step<sizeof(*item) || step>used-offset || step%alignof(SYSTEM_PROCESS_INFORMATION)) return false;
+            offset+=step;
+        }
+    }
+    return true;
+}
+
 // Снимок процессов даёт имена даже при отказе в чтении полного пути.
 extern "C" bool running_apps(void* ctx, void (*emit)(void*, DWORD, const wchar_t*, unsigned, bool),
     bool (*candidate)(void*,const wchar_t*,unsigned)) {
+    if (candidate && filteredApps(ctx,emit,candidate)) return true;
     HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (list == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W item{};
