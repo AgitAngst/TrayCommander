@@ -38,6 +38,9 @@ struct Panel {
     bool demo, en, folders, busy, menu, searching;
     int dpi, theme, page, lines, column, used, hover;
     Slot slots[Slots];
+    bool flyout;
+    RECT normal;
+    HICON icons[8];
     wchar_t query[257], status[512];
 };
 // Единственный цикл сообщений процесса панели; данные не переживают show_panel.
@@ -59,6 +62,22 @@ static void place(HWND h,int x,int y,int w,int height) {
 }
 static void emit(int kind,size_t index,const wchar_t* text) {
     auto& p=*current;
+    if (kind==7) {
+        if (p.lines++/8!=p.page) return;
+        int row=p.used++;
+        HWND h=child(First+row);
+        p.slots[row]={0,7,0};
+        place(h,6,42+row*38,252,36);
+        SetWindowTextW(h,wcsrchr(text,L'\\')+1);
+        if (!p.demo) {
+            wchar_t drive[]={text[0],L':',L'\\',0};
+            if (GetDriveTypeW(drive)==DRIVE_FIXED)
+                ExtractIconExW(text,0,nullptr,&p.icons[row],1);
+        }
+        EnableWindow(h,TRUE);
+        ShowWindow(h,SW_SHOWNA);
+        return;
+    }
     if (kind==5) {
         if (index<=Tray::limit) {
             p.tray.count=static_cast<UINT>(index);
@@ -97,11 +116,66 @@ static void emit(int kind,size_t index,const wchar_t* text) {
     EnableWindow(h,kind!=4);
     ShowWindow(h,SW_SHOWNA);
 }
+static void clearIcons(Panel& p) {
+    for (auto& icon:p.icons) {
+        if (icon) DestroyIcon(icon);
+        icon=nullptr;
+    }
+}
+static void listGroup(Panel& p) {
+    clearIcons(p);
+    p.lines=p.used=p.hover=0;
+    for (int i=1;i<First+Slots;++i) ShowWindow(child(i),SW_HIDE);
+    p.update(p.model,6,p.tray.opened,L"",0,p.en,emit);
+    int bottom=42+max(1,p.used)*38;
+    place(child(Mode),6,bottom+4,168,30);
+    SetWindowTextW(child(Mode),tr(L"Открыть группу",L"Open group"));
+    ShowWindow(child(Mode),SW_SHOWNA);
+    place(child(Prev),182,bottom+4,36,30);
+    place(child(Next),222,bottom+4,36,30);
+    if (p.page) ShowWindow(child(Prev),SW_SHOWNA);
+    if (p.lines>8*(p.page+1)) ShowWindow(child(Next),SW_SHOWNA);
+    NOTIFYICONIDENTIFIER key{};
+    key.cbSize=sizeof(key);
+    key.hWnd=p.win;
+    key.uID=p.tray.opened+1;
+    RECT anchor{};
+    POINT pt{};
+    if (SUCCEEDED(Shell_NotifyIconGetRect(&key,&anchor)) && !IsRectEmpty(&anchor))
+        pt={(anchor.left+anchor.right)/2,anchor.top};
+    else GetCursorPos(&pt);
+    MONITORINFO monitor{};
+    monitor.cbSize=sizeof(monitor);
+    GetMonitorInfoW(MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST),&monitor);
+    auto work=monitor.rcWork;
+    int width=px(264), height=px(bottom+40);
+    int x=max(work.left,min(pt.x-width/2,work.right-width));
+    int y=max(work.top,min(pt.y-px(6),work.bottom-px(6))-height);
+    SetWindowPos(p.win,nullptr,x,y,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
+    RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+}
+static void leaveList(Panel& p) {
+    if (!p.flyout) return;
+    p.flyout=false;
+    clearIcons(p);
+    auto r=p.normal;
+    SetWindowPos(p.win,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER);
+    place(child(Mode),218,9,78,30);
+    place(child(Prev),256,362,36,30);
+    place(child(Next),296,362,36,30);
+    for (int id:{Mode,Options,Profile}) ShowWindow(child(id),SW_SHOWNA);
+    p.page=0;
+}
 static void refresh(int action=0,size_t index=0,bool paging=false) {
     auto& p=*current;
     if (p.busy || p.editing) return;
     if (p.drag && !paging) ReleaseCapture();
     p.busy=true;
+    if (p.flyout) {
+        listGroup(p);
+        p.busy=false;
+        return;
+    }
     if (!p.edit) {
         p.tray.count=0;
         p.update(p.model,action==1 ? 1 : 5,index,L"",0,p.en,emit);
@@ -159,6 +233,16 @@ static void paint(HDC dc) {
     auto& p=*current;
     auto c=p.colors;
     fill(dc,rect(0,0,344,404),c.bg);
+    if (p.flyout) {
+        fill(dc,rect(0,0,264,38),c.face);
+        text(dc,rect(16,0,172,38),p.tray.names[p.tray.opened],p.bold,c.text);
+        wchar_t count[32];
+        if (p.lines>8) swprintf_s(count,L"%d / %d",p.page+1,(p.lines+7)/8);
+        else swprintf_s(count,L"%d",p.lines);
+        text(dc,rect(188,0,60,38),count,p.small,c.weak,DT_RIGHT);
+        if (!p.used) text(dc,rect(16,42,232,36),tr(L"В группе нет приложений",L"No apps in this group"),p.font,c.weak);
+        return;
+    }
     fill(dc,rect(0,0,344,48),c.face);
     if (!p.editing) {
         fill(dc,rect(0,350,344,54),c.face);
@@ -260,6 +344,22 @@ static void draw(const DRAWITEMSTRUCT& d) {
     }
     wchar_t title[1024];
     GetWindowTextW(d.hwndItem,title,1024);
+    if (p.flyout && slot && d.CtlID<First+8 && p.slots[d.CtlID-First].kind==7) {
+        auto icon=p.icons[d.CtlID-First];
+        if (icon) DrawIconEx(dc,px(10),px(9),icon,px(18),px(18),0,nullptr,DI_NORMAL);
+        else {
+            auto glyph=p.demo ? symbol(title) : nullptr;
+            wchar_t initial[]={title[0],0};
+            CharUpperBuffW(initial,1);
+            auto face=glyph ? CreateFontW(-px(18),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,
+                0,0,CLEARTYPE_QUALITY,0,L"Segoe MDL2 Assets") : nullptr;
+            text(dc,rect(6,0,26,36),glyph ? glyph : initial,face ? face : p.bold,c.accent,DT_CENTER);
+            if (face) DeleteObject(face);
+        }
+        CharUpperBuffW(title,1);
+        text(dc,rect(40,0,202,36),title,p.font,c.text);
+        return;
+    }
     if (app && p.demo) {
         if (auto glyph=symbol(title)) {
             auto face=CreateFontW(-px(19),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,
@@ -423,8 +523,20 @@ static void groupMenu(int id) {
     DestroyMenu(menu);
     if (action) editGroup(action,id);
 }
+static void openTray(UINT index,bool list=false);
 static void command(int id) {
     auto& p=*current;
+    if (p.flyout) {
+        if (id==Mode || (id>=First && id<First+p.used)) openTray(p.tray.opened);
+        else {
+            if (id==Prev && p.page) --p.page;
+            else if (id==Next && p.lines>8*(p.page+1)) ++p.page;
+            else return;
+            refresh();
+            SetFocus(child(First));
+        }
+        return;
+    }
     if (p.editing) {
         if (id==Save || id==Cancel) endEdit(id==Save);
         return;
@@ -540,16 +652,22 @@ static bool dragMessage(const MSG& m) {
     return true;
 }
 static bool prepare(Panel& p);
-static void openTray(UINT index) {
+static void openTray(UINT index,bool list) {
     auto& p=*current;
     if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
+    leaveList(p);
+    if (list && index) {
+        GetWindowRect(p.win,&p.normal);
+        p.flyout=true;
+        p.searching=false;
+    }
     p.page=0;
     p.tray.opened=index;
     p.tray.recent=false;
     refresh(4,index);
     ShowWindow(p.win,SW_SHOW);
     SetForegroundWindow(p.win);
-    SetFocus(child(Mode));
+    SetFocus(child(p.flyout && p.used ? First : Mode));
 }
 static void trayEvent(WPARAM wp,LPARAM lp) {
     auto& p=*current;
@@ -565,7 +683,7 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
             (tray.recent && GetTickCount()-tray.dismissed<300))) {
             tray.recent=false;
             ShowWindow(p.win,SW_HIDE);
-        } else openTray(index);
+        } else openTray(index,true);
     } else if (modern ? event==WM_CONTEXTMENU : event==WM_RBUTTONUP) {
         HMENU m=CreatePopupMenu();
         if (!m) return;
@@ -592,6 +710,9 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case WM_SHOWWINDOW:
+        if (!wp && p.flyout) leaveList(p);
+        break;
     case WM_CONTEXTMENU:
         if (reinterpret_cast<HWND>(wp)!=w && heading(GetDlgCtrlID(reinterpret_cast<HWND>(wp)))) {
             groupMenu(GetDlgCtrlID(reinterpret_cast<HWND>(wp)));
@@ -652,6 +773,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
             InvalidateRect(w,nullptr,FALSE);
         return 0;
     case WM_DESTROY:
+        clearIcons(p);
         p.tray.enabled=false;
         p.tray.clear(w);
         PostQuitMessage(0);
@@ -754,6 +876,18 @@ static bool run(Panel& p) {
             }
         }
         if (m.message==WM_KEYDOWN) {
+            if (p.flyout) {
+                if (m.wParam==VK_UP || m.wParam==VK_DOWN) {
+                    SetFocus(GetNextDlgTabItem(p.win,GetFocus(),m.wParam==VK_UP));
+                    continue;
+                }
+                if (m.wParam==VK_PRIOR || m.wParam==VK_NEXT) {
+                    command(m.wParam==VK_PRIOR ? Prev : Next);
+                    continue;
+                }
+                if (m.wParam!=VK_ESCAPE && m.wParam!=VK_TAB && m.wParam!=VK_RETURN && m.wParam!=VK_SPACE)
+                    continue;
+            }
             if (p.editing && (m.wParam==VK_ESCAPE || m.wParam==VK_RETURN)) {
                 endEdit(m.wParam==VK_RETURN && GetFocus()!=child(Cancel));
                 continue;
@@ -794,7 +928,7 @@ static bool run(Panel& p) {
                 continue;
             }
         }
-        if (!p.editing && m.message==WM_CHAR && m.hwnd!=p.edit && m.wParam>32) {
+        if (!p.flyout && !p.editing && m.message==WM_CHAR && m.hwnd!=p.edit && m.wParam>32) {
             p.searching=true;
             refresh();
             SetFocus(p.edit);

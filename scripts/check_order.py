@@ -36,6 +36,7 @@ def check(exe):
                 time.sleep(0.12)
 
             def drag(src, dst, side=0):
+                before = file.read_bytes()
                 rect = wt.RECT()
                 user.GetWindowRect(user.GetDlgItem(window, dst), ct.byref(rect))
                 x = rect.left + 4 if side<0 else rect.right - 4 if side>0 else (rect.left+rect.right)//2
@@ -45,6 +46,12 @@ def check(exe):
                 post(user.GetDlgItem(window, src), 0x201, 1, 0x80008)
                 post(window, 0x200, 1, coords)
                 post(window, 0x202, 0, coords)
+                # Перемещение завершено после сохранения, даже при нагрузке на диск.
+                deadline = time.monotonic() + 3
+                while file.read_bytes() == before:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"Drag {src} -> {dst} did not save")
+                    time.sleep(0.05)
 
             def verify(first, group):
                 data = file.read_text(encoding="utf8")

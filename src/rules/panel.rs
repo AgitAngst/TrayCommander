@@ -206,6 +206,19 @@ extern "C" fn update(
 ) {
     // SAFETY: show_panel передаёт контекст и строку на время одного вызова без вложенности.
     let panel = unsafe { &mut *ctx.cast::<Panel>() };
+    // Список в трее не зависит от свёрнутых секций и не меняет открытую папку.
+    if action == 6 {
+        if let Some(root) = index.checked_sub(1).and_then(|i| panel.roots.get(i)) {
+            for rule in &panel.config.profiles[panel.selected].rules {
+                if let Place::Group(path) = &rule.place
+                    && path.first() == Some(root)
+                {
+                    emit(7, 0, wide(&rule.app).as_ptr());
+                }
+            }
+        }
+        return;
+    }
     let query = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
     match action {
         1 if index < panel.config.profiles.len() => {

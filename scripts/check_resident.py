@@ -72,6 +72,20 @@ def check(exe):
         if other.returncode != 1 or b"already running" not in other.stderr:
             raise RuntimeError("Duplicate instance not rejected")
         post(CALLBACK, 0, (3 << 16) | 0x400)  # NIN_SELECT: вторая группа
+        rows(4)
+        user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+        user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        bottom = None
+        for i, name in enumerate(("wave.exe", "lens.exe", "screen.exe", "pocket.exe")):
+            button = user.GetDlgItem(w, 10+i)
+            buf = ct.create_unicode_buffer(256)
+            user.SendMessageW(button, 13, len(buf), ct.addressof(buf))
+            rect = wt.RECT()
+            user.GetWindowRect(button, ct.byref(rect))
+            if buf.value != name or (bottom is not None and rect.top < bottom):
+                raise RuntimeError("Expected vertically stacked app names")
+            bottom = rect.bottom
+        post(0x111, 1)  # Открыть группу в сетке
         rows(5)
         post(CALLBACK, 0, (1 << 16) | 0x401)  # NIN_KEYSELECT: корень
         rows(14)
@@ -88,7 +102,11 @@ def check(exe):
         post(0x100, 27)
         rows(0)
         post(CALLBACK, 0, (2 << 16) | 0x400)
-        rows(4)
+        rows(1)  # Приложение из вложенной папки
+        post(0x100, 27)
+        rows(0)
+        post(CALLBACK, 0, (2 << 16) | 0x401)
+        rows(1)
         post(0x10)  # WM_CLOSE
         rows(0)
         registrations(2)

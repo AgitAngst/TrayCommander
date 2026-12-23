@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- Left-click a numbered tray button to open a vertical list above it. Each row pairs an executable name with its small icon, a demo symbol or a fallback initial. The list includes nested apps even when the corresponding sections are collapsed.
+- Show the group name, an empty state, and the item count or page number. Browse eight entries at a time with the wheel, page buttons or Page Up / Page Down.
+- Select a row or Open group to return to the editable group grid. The main tray button and right-click menu keep their previous behavior. No app is launched.
+- Release icon handles on page changes and dismissal. Extended desktop checks for row names, vertical placement, nested entries and returning to the grid.
+
 ## 1.0.0
 
 - Create groups directly in the panel, including empty groups and subgroups up to three levels deep. Rename a whole subtree or confirm deletion to move its contents up one level. Conflicting sibling names block the operation.
