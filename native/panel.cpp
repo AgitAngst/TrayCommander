@@ -2,18 +2,21 @@
 #define UNICODE
 #include <windows.h>
 #include <cwchar>
+#include <initializer_list>
+#include <stdint.h>
 #include "tray.h"
 
 using Emit = void (*)(int, size_t, const wchar_t*);
 using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
-using Reorder = int (*)(void*,size_t,size_t);
+using Reorder = int (*)(void*,size_t,size_t,int);
+using EditGroup = int (*)(void*,int,size_t,wchar_t*,size_t);
 using Detect = int (*)(void*);
 constexpr int automatic=1000000;
-enum { Mode=1, Options, Search, Profile, Prev, Next, First=10, Slots=36 };
+enum { Mode=1, Options, Search, Profile, Prev, Next, Add, Save, Cancel, First=10, Slots=36 };
 struct Colors { COLORREF bg, face, card, raised, text, weak, accent, edge; };
 constexpr Colors dark = {0x110f0f,0x181616,0x1f1c1c,0x292525,0xeeecec,0xa8a0a0,0xf89e6c,0x443d3d};
 constexpr Colors light = {0xf4f3f3,0xfafafa,0xffffff,0xf2f0f0,0x1a1717,0x5d5555,0xd05f2a,0xd0cbcb};
-struct Slot { size_t index; int kind; };
+struct Slot { size_t index; int kind, section; };
 struct Panel {
     Tray tray;
     HWND win, edit;
@@ -24,6 +27,10 @@ struct Panel {
     void* model;
     Update update;
     Reorder reorder;
+    EditGroup group;
+    int editing, zone, section, sourceSection;
+    size_t editingRow, sourceRow;
+    wchar_t original[257];
     Detect detect;
     int mode, selected;
     int drag, drop;
@@ -78,21 +85,22 @@ static void emit(int kind,size_t index,const wchar_t* text) {
     }
     if (!p.edit) return;
     bool app=kind==3;
+    if (!app) ++p.section;
     if (!app || !p.column) ++p.lines;
     int line=p.lines-1, col=p.column;
     p.column=app ? (col+1)%6 : 0;
     if (line/6!=p.page || p.used>=Slots) return;
     HWND h=child(First+p.used);
-    p.slots[p.used++]={index,kind};
+    p.slots[p.used++]={index,kind,p.section};
     place(h,12+(app ? col*54 : 0),(p.searching ? 88 : 60)+line%6*40,app ? 50 : 320,36);
     SetWindowTextW(h,text);
     EnableWindow(h,kind!=4);
     ShowWindow(h,SW_SHOWNA);
 }
-static void refresh(int action=0,size_t index=0) {
+static void refresh(int action=0,size_t index=0,bool paging=false) {
     auto& p=*current;
-    if (p.busy) return;
-    if (p.drag) ReleaseCapture();
+    if (p.busy || p.editing) return;
+    if (p.drag && !paging) ReleaseCapture();
     p.busy=true;
     if (!p.edit) {
         p.tray.count=0;
@@ -105,10 +113,12 @@ static void refresh(int action=0,size_t index=0) {
         p.searching=false;
     }
     ShowWindow(p.edit,p.searching ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(child(Add),p.searching ? SW_HIDE : SW_SHOWNA);
+    SetWindowTextW(child(Add),tr(L"+ Группа",L"+ Group"));
     int len=GetWindowTextW(p.edit,p.query,257);
     if (p.profiles) DestroyMenu(p.profiles);
     p.profiles=CreatePopupMenu();
-    p.lines=p.column=p.used=0;
+    p.lines=p.column=p.used=p.section=0;
     p.hover=0;
     p.status[0]=0;
     SetWindowTextW(child(Mode),p.folders ? tr(L"Секции",L"Sections") : tr(L"Папки",L"Folders"));
@@ -128,7 +138,7 @@ static void refresh(int action=0,size_t index=0) {
     }
     ShowWindow(child(Prev),p.page ? SW_SHOWNA : SW_HIDE);
     ShowWindow(child(Next),p.lines>6*(p.page+1) ? SW_SHOWNA : SW_HIDE);
-    if (!IsWindowVisible(GetFocus()) || !IsWindowEnabled(GetFocus()))
+    if (!paging && (!IsWindowVisible(GetFocus()) || !IsWindowEnabled(GetFocus())))
         SetFocus(p.searching ? p.edit : child(Mode));
     p.busy=false;
     RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
@@ -150,13 +160,34 @@ static void paint(HDC dc) {
     auto c=p.colors;
     fill(dc,rect(0,0,344,404),c.bg);
     fill(dc,rect(0,0,344,48),c.face);
-    fill(dc,rect(0,350,344,54),c.face);
-    fill(dc,rect(0,349,344,1),c.edge);
+    if (!p.editing) {
+        fill(dc,rect(0,350,344,54),c.face);
+        fill(dc,rect(0,349,344,1),c.edge);
+    }
     fill(dc,rect(12,16,18,6),c.accent);
     fill(dc,rect(12,25,7,6),c.accent);
     fill(dc,rect(22,25,8,6),c.accent);
     text(dc,rect(38,0,133,48),L"Tray Commander",p.bold,c.text);
     text(dc,rect(172,0,46,48),p.version,p.small,c.weak);
+    if (p.editing) {
+        auto title=p.editing==4 ? tr(L"Удалить группу?",L"Delete group?") :
+            p.editing==3 ? tr(L"Переименовать группу",L"Rename group") :
+            p.editing==2 ? tr(L"Новая подгруппа",L"New subgroup") : tr(L"Новая группа",L"New group");
+        text(dc,rect(16,72,312,28),title,p.bold,c.text);
+        if (p.editing==4 || p.editing==2)
+            text(dc,rect(16,102,312,26),p.original,p.font,c.weak);
+        if (p.editing==4) {
+            text(dc,rect(16,140,312,24),tr(L"Приложения и подгруппы перейдут",L"Apps and subgroups will move"),p.font,c.text);
+            text(dc,rect(16,164,312,24),tr(L"на уровень выше.",L"up one level."),p.font,c.text);
+        } else {
+            text(dc,rect(16,132,312,24),tr(L"Название",L"Name"),p.small,c.weak);
+            fill(dc,rect(16,160,312,32),GetFocus()==p.edit ? c.accent : c.edge);
+            fill(dc,rect(17,161,310,30),c.face);
+        }
+        text(dc,rect(16,202,312,26),p.status,p.small,c.text);
+        return;
+    }
+    if (p.drag && p.drop==-1) fill(dc,rect(8,44,202,3),c.accent);
     if (p.searching) {
         fill(dc,rect(12,54,320,28),GetFocus()==p.edit ? c.accent : c.edge);
         fill(dc,rect(13,55,318,26),c.face);
@@ -169,13 +200,28 @@ static void paint(HDC dc) {
     int id=p.hover ? p.hover : GetDlgCtrlID(GetFocus());
     if (id>=First && id<First+p.used && p.slots[id-First].kind==3)
         GetWindowTextW(child(id),name,512);
-    text(dc,rect(12,326,320,22),*name ? name : *p.status ? p.status :
+    auto hint=tr(L"На плитку или группу · Esc — отмена",L"Drop on a tile or group · Esc to cancel");
+    if (p.drop==-1) hint=tr(L"На общую панель",L"Move to panel");
+    if (p.drop>=First && p.drop<First+p.used) {
+        auto target=p.slots[p.drop-First];
+        if (target.kind==6) hint=tr(L"На уровень выше",L"Move up one level");
+        else if (target.kind==2) hint=tr(L"В конец группы",L"Append to group");
+        else if (p.sourceRow!=target.index) {
+            if (target.section!=p.sourceSection)
+                hint=p.zone>0 ? tr(L"В раздел цели · после плитки",L"Move to target section · after tile") :
+                    tr(L"В раздел цели · перед плиткой",L"Move to target section · before tile");
+            else hint=p.zone<0 ? tr(L"Вставить перед",L"Insert before") :
+                p.zone>0 ? tr(L"Вставить после",L"Insert after") :
+                tr(L"Поменять местами",L"Swap positions");
+        }
+    }
+    text(dc,rect(12,326,320,22),p.drag ? hint : *name ? name : *p.status ? p.status :
         (p.demo ? tr(L"Демо · вымышленные приложения",L"Demo · fictional apps") :
         tr(L"Предпросмотр · без запуска",L"Preview · no app launches")),p.small,c.weak);
     wchar_t info[64];
     if (p.lines>6) swprintf_s(info,L"%d / %d",p.page+1,(p.lines+5)/6);
     else wcscpy_s(info,tr(L"Ввод для поиска",L"Type to search"));
-    text(dc,rect(170,350,p.lines>6 ? 78 : 162,54),info,p.small,c.weak,DT_RIGHT);
+    text(dc,rect(214,350,p.lines>6 ? 36 : 118,54),info,p.small,c.weak,DT_RIGHT);
 }
 // Пиктограммы деморежима не требуют загрузки ресурсов из сторонних EXE.
 static const wchar_t* symbol(const wchar_t* name) {
@@ -196,15 +242,22 @@ static void draw(const DRAWITEMSTRUCT& d) {
     bool focus=GetFocus()==d.hwndItem || static_cast<int>(d.CtlID)==p.drop;
     auto dc=d.hDC;
     RECT r=d.rcItem;
-    fill(dc,r,slot ? c.bg : c.face);
+    fill(dc,r,slot || p.editing ? c.bg : c.face);
     auto bg=(d.itemState&ODS_SELECTED) ? c.edge : p.hover==static_cast<int>(d.CtlID) ? c.raised : app ? c.card : slot ? c.bg : c.raised;
+    bool primary=d.CtlID==Save && p.editing!=4;
+    if (primary) bg=c.accent;
     auto pen=SelectObject(dc,GetStockObject(DC_PEN));
     auto brush=SelectObject(dc,GetStockObject(DC_BRUSH));
-    SetDCPenColor(dc,focus ? c.accent : bg);
+    SetDCPenColor(dc,focus ? (primary ? c.text : c.accent) : bg);
     SetDCBrushColor(dc,bg);
     RoundRect(dc,0,0,r.right,r.bottom,px(12),px(12));
     SelectObject(dc,pen);
     SelectObject(dc,brush);
+    if (app && p.zone && static_cast<int>(d.CtlID)==p.drop) {
+        RECT mark=r;
+        if (p.zone<0) mark.right=px(3); else mark.left=r.right-px(3);
+        fill(dc,mark,c.accent);
+    }
     wchar_t title[1024];
     GetWindowTextW(d.hwndItem,title,1024);
     if (app && p.demo) {
@@ -221,7 +274,8 @@ static void draw(const DRAWITEMSTRUCT& d) {
         CharUpperBuffW(title,1);
     }
     InflateRect(&r,-px(5),0);
-    text(dc,r,title,slot ? p.bold : p.font,app ? c.accent : c.text,slot && !app ? DT_LEFT : DT_CENTER);
+    auto fg=primary ? (c.bg==dark.bg ? RGB(6,20,46) : RGB(255,255,255)) : app ? c.accent : c.text;
+    text(dc,r,title,slot ? p.bold : p.font,fg,slot && !app ? DT_LEFT : DT_CENTER);
 }
 static void restoreTray() {
     auto& p=*current;
@@ -289,8 +343,93 @@ static void choose(bool options) {
     }
     if (!options || n>=4) restoreTray();
 }
+static bool heading(int id) {
+    auto& p=*current;
+    return id>=First && id<First+p.used && p.slots[id-First].kind==2;
+}
+static void editGroup(int action,int id=0) {
+    auto& p=*current;
+    if (!p.edit || p.editing || p.busy || p.searching || p.drag) return;
+    p.original[0]=0;
+    if (action!=1) {
+        if (!heading(id)) return;
+        p.editingRow=p.slots[id-First].index;
+        if (p.group(p.model,0,p.editingRow,p.original,257)<0) return;
+    }
+    p.editing=action;
+    p.status[0]=0;
+    for (int i=1;i<First+Slots;++i) ShowWindow(child(i),SW_HIDE);
+    if (action!=4) {
+        place(p.edit,24,165,296,22);
+        SetWindowTextW(p.edit,action==3 ? p.original : L"");
+        ShowWindow(p.edit,SW_SHOWNA);
+        SendMessageW(p.edit,EM_SETSEL,0,-1);
+    }
+    SetWindowTextW(child(Save),action==4 ? tr(L"Удалить",L"Delete") :
+        action==3 ? tr(L"Сохранить",L"Save") : tr(L"Создать",L"Create"));
+    SetWindowTextW(child(Cancel),tr(L"Отмена",L"Cancel"));
+    ShowWindow(child(Save),SW_SHOWNA);
+    ShowWindow(child(Cancel),SW_SHOWNA);
+    SetFocus(action==4 ? child(Cancel) : p.edit);
+    InvalidateRect(p.win,nullptr,FALSE);
+}
+static void endEdit(bool save) {
+    auto& p=*current;
+    if (!p.editing || p.busy) return;
+    p.busy=true;
+    if (save) {
+        wchar_t buf[257]{};
+        GetWindowTextW(p.edit,buf,257);
+        int result=p.group(p.model,p.editing,p.editingRow,buf,257);
+        if (result<0) {
+            auto reason=result==-2 ? tr(L"Файл изменён. Перезапустите программу.",L"File changed. Restart Tray Commander.") :
+                result==-3 ? tr(L"Группа с таким именем уже есть.",L"A group with this name already exists.") :
+                result==-4 ? tr(L"Введите имя без / и \\ (до 256 байт).",L"Use a name without / or \\ (up to 256 bytes).") :
+                result==-5 ? tr(L"Допустимо до трёх уровней.",L"Only three levels are allowed.") :
+                tr(L"Ошибка записи. Проверьте доступ к файлу.",L"Save failed. Check file access.");
+            wcscpy_s(p.status,reason);
+            p.busy=false;
+            InvalidateRect(p.win,nullptr,FALSE);
+            return;
+        }
+    }
+    p.editing=0;
+    ShowWindow(child(Save),SW_HIDE);
+    ShowWindow(child(Cancel),SW_HIDE);
+    for (int id:{Mode,Options,Profile}) ShowWindow(child(id),SW_SHOWNA);
+    SetWindowTextW(p.edit,L"");
+    place(p.edit,20,58,304,21);
+    p.busy=false;
+    refresh();
+    SetFocus(child(Add));
+    if (save) restoreTray();
+}
+static void groupMenu(int id) {
+    auto& p=*current;
+    if (!heading(id) || p.searching || p.editing || p.menu || p.busy || p.drag) return;
+    HMENU menu=CreatePopupMenu();
+    if (!menu) return;
+    wchar_t name[257]{};
+    int depth=p.group(p.model,0,p.slots[id-First].index,name,257);
+    AppendMenuW(menu,MF_STRING|(depth>=3 ? MF_GRAYED : 0),2,tr(L"Создать подгруппу",L"New subgroup"));
+    AppendMenuW(menu,MF_STRING,3,tr(L"Переименовать\tF2",L"Rename\tF2"));
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,4,tr(L"Удалить…\tDel",L"Delete…\tDel"));
+    RECT r{};
+    GetWindowRect(child(id),&r);
+    p.menu=true;
+    int action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,r.left,r.bottom,0,p.win,nullptr);
+    p.menu=false;
+    DestroyMenu(menu);
+    if (action) editGroup(action,id);
+}
 static void command(int id) {
     auto& p=*current;
+    if (p.editing) {
+        if (id==Save || id==Cancel) endEdit(id==Save);
+        return;
+    }
+    if (id==Add) {editGroup(1);return;}
     if (id==Options || id==Profile) choose(id==Options);
     else if (id==Mode) { p.folders=!p.folders; p.page=0; p.tray.opened=0; refresh(2); }
     else if (id==Prev || id==Next) {
@@ -300,7 +439,7 @@ static void command(int id) {
         refresh();
     } else if (id>=First && id<First+p.used) {
         auto slot=p.slots[id-First];
-        if (slot.kind==2) {
+        if (slot.kind==2 || slot.kind==6) {
             p.tray.opened=Tray::limit+1;
             refresh(3,slot.index);
         }
@@ -314,11 +453,11 @@ static bool tile(int id) {
     auto& p=*current;
     return id>=First && id<First+p.used && p.slots[id-First].kind==3;
 }
-static void moveTile(int from,int to) {
+static void moveTile(size_t from,int to,int zone=0) {
     auto& p=*current;
-    if (p.busy || p.searching || !tile(from) || to<First || to>=First+p.used || from==to) return;
+    if (p.busy || p.searching || p.editing || (to!=-1 && (to<First || to>=First+p.used))) return;
     p.busy=true;
-    int result=p.reorder(p.model,p.slots[from-First].index,p.slots[to-First].index);
+    int result=p.reorder(p.model,from,to==-1 ? SIZE_MAX : p.slots[to-First].index,zone);
     p.busy=false;
     if (result<0) {
         p.menu=true;
@@ -338,13 +477,25 @@ static void moveTile(int from,int to) {
 static bool dragMessage(const MSG& m) {
     auto& p=*current;
     if (!p.drag) {
-        if (m.message!=WM_LBUTTONDOWN || p.searching || p.busy || GetParent(m.hwnd)!=p.win) return false;
+        if (m.message!=WM_LBUTTONDOWN || p.searching || p.busy || p.editing || GetParent(m.hwnd)!=p.win) return false;
         int id=GetDlgCtrlID(m.hwnd);
         if (!tile(id)) return false;
         SetFocus(m.hwnd);
         SetCapture(p.win);
         if (GetCapture()!=p.win) return false;
         p.drag=id;
+        p.sourceRow=p.slots[id-First].index;
+        p.sourceSection=p.slots[id-First].section;
+        InvalidateRect(p.win,nullptr,FALSE);
+        return true;
+    }
+    if (m.message==WM_MOUSEWHEEL) {
+        int next=p.page+(GET_WHEEL_DELTA_WPARAM(m.wParam)>0 ? -1 : 1);
+        if (next>=0 && next*6<p.lines) {
+            p.page=next;
+            p.drop=p.zone=0;
+            refresh(0,0,true);
+        }
         return true;
     }
     if (m.message==WM_KEYDOWN || m.message==WM_SYSKEYDOWN || m.message==WM_RBUTTONDOWN) {
@@ -353,19 +504,36 @@ static bool dragMessage(const MSG& m) {
     }
     if (m.message!=WM_MOUSEMOVE && m.message!=WM_LBUTTONUP) return false;
     POINT pt{static_cast<short>(LOWORD(m.lParam)),static_cast<short>(HIWORD(m.lParam))};
-    HWND h=ChildWindowFromPointEx(p.win,pt,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED);
-    int id=h && h!=p.win ? GetDlgCtrlID(h) : 0;
-    if (id<First || id>=First+p.used) id=0;
+    int id=pt.y>=0 && pt.y<px(48) && pt.x>=0 && pt.x<px(210) ? -1 : 0;
+    int zone=0;
+    for (int i=First;i<First+p.used;++i) {
+        RECT r{};
+        GetWindowRect(child(i),&r);
+        MapWindowPoints(nullptr,p.win,reinterpret_cast<POINT*>(&r),2);
+        RECT hit=r;
+        InflateRect(&hit,px(2),px(2));
+        bool rowEnd=i+1==First+p.used || !tile(i+1) || r.right>=px(330);
+        if (tile(i) && rowEnd) hit.right=px(332);
+        if (!PtInRect(&hit,pt)) continue;
+        id=i;
+        if (tile(i)) {
+            int edge=(r.right-r.left)/4;
+            zone=pt.x<r.left+edge ? -1 : pt.x>=r.right-edge ? 1 : 0;
+        }
+        break;
+    }
     if (m.message==WM_LBUTTONUP) {
-        int from=p.drag;
+        size_t from=p.sourceRow;
         ReleaseCapture();
-        if (id==from) command(id);
-        else if (id) moveTile(from,id);
+        if (tile(id) && p.slots[id-First].index==from) command(id);
+        else if (id) moveTile(from,id,zone);
     } else {
-        if (p.drop!=id) {
-            if (p.drop) InvalidateRect(child(p.drop),nullptr,FALSE);
+        if (p.drop!=id || p.zone!=zone) {
+            if (p.drop>0) InvalidateRect(child(p.drop),nullptr,FALSE);
             p.drop=id;
-            if (id) InvalidateRect(child(id),nullptr,FALSE);
+            p.zone=zone;
+            if (id>0) InvalidateRect(child(id),nullptr,FALSE);
+            InvalidateRect(p.win,nullptr,FALSE);
         }
         SetCursor(LoadCursorW(nullptr,id ? IDC_HAND : IDC_NO));
     }
@@ -386,7 +554,7 @@ static void openTray(UINT index) {
 static void trayEvent(WPARAM wp,LPARAM lp) {
     auto& p=*current;
     auto& tray=p.tray;
-    if (!tray.enabled || p.busy || p.menu) return;
+    if (!tray.enabled || p.busy || p.menu || p.editing) return;
     UINT id=HIWORD(lp) ? HIWORD(lp) : static_cast<UINT>(wp);
     if (!id || id>tray.count+1 || !tray.registered[id-1]) return;
     UINT index=id-1, event=LOWORD(lp);
@@ -424,9 +592,16 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case WM_CONTEXTMENU:
+        if (reinterpret_cast<HWND>(wp)!=w && heading(GetDlgCtrlID(reinterpret_cast<HWND>(wp)))) {
+            groupMenu(GetDlgCtrlID(reinterpret_cast<HWND>(wp)));
+            return 0;
+        }
+        break;
     case WM_CAPTURECHANGED:
-        if (p.drop) InvalidateRect(child(p.drop),nullptr,FALSE);
-        p.drag=p.drop=0;
+        if (p.drop>0) InvalidateRect(child(p.drop),nullptr,FALSE);
+        p.drag=p.drop=p.zone=0;
+        InvalidateRect(w,nullptr,FALSE);
         return 0;
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
@@ -435,10 +610,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         if (msg!=WM_TIMER || wp==1) restoreTray();
         return 0;
     case WM_CLOSE:
+        if (p.editing) endEdit(false);
         if (p.tray.enabled) { ShowWindow(w,SW_HIDE); return 0; }
         break;
     case WM_ACTIVATE:
         if (LOWORD(wp)==WA_INACTIVE && !p.menu && !p.busy && IsWindowVisible(w)) {
+            if (p.editing) endEdit(false);
             if (p.tray.enabled) {
                 p.tray.recent=true;
                 p.tray.dismissed=GetTickCount();
@@ -467,7 +644,8 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_COMMAND:
         if (p.busy) return 0;
         if (LOWORD(wp)==Search) {
-            if (HIWORD(wp)==EN_CHANGE) { p.page=0; p.searching=true; refresh(); }
+            if (p.editing) {p.status[0]=0;InvalidateRect(w,nullptr,FALSE);}
+            else if (HIWORD(wp)==EN_CHANGE) { p.page=0; p.searching=true; refresh(); }
             else InvalidateRect(w,nullptr,FALSE);
         } else if (HIWORD(wp)==BN_CLICKED) command(LOWORD(wp));
         else if (HIWORD(wp)==BN_SETFOCUS || HIWORD(wp)==BN_KILLFOCUS)
@@ -487,10 +665,9 @@ static HFONT font(int size,bool bold=false) {
 }
 static bool controls(Panel& p) {
     for (int id=1;id<First+Slots;++id) {
-        if (id>Next && id<First) continue;
         bool edit=id==Search;
         HWND h=CreateWindowExW(0,edit ? L"EDIT" : L"BUTTON",L"",
-            WS_CHILD|WS_TABSTOP|(id<First ? WS_VISIBLE : 0)|(edit ? ES_AUTOHSCROLL : BS_OWNERDRAW|BS_NOTIFY),
+            WS_CHILD|WS_TABSTOP|(id<=Next ? WS_VISIBLE : 0)|(edit ? ES_AUTOHSCROLL : BS_OWNERDRAW|BS_NOTIFY),
             0,0,0,0,p.win,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
         if (!h) return false;
         SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(p.font),FALSE);
@@ -501,7 +678,10 @@ static bool controls(Panel& p) {
     place(child(Options),300,9,32,30);
     SetWindowTextW(child(Options),L"•••");
     place(p.edit,20,58,304,21);
-    place(child(Profile),12,362,152,30);
+    place(child(Profile),12,362,118,30);
+    place(child(Add),134,362,78,30);
+    place(child(Save),208,246,120,30);
+    place(child(Cancel),84,246,116,30);
     place(child(Prev),256,362,36,30);
     place(child(Next),296,362,36,30);
     SetWindowTextW(child(Prev),L"‹");
@@ -556,7 +736,7 @@ static bool run(Panel& p) {
                 (m.wParam==VK_UP || m.wParam==VK_DOWN)) {
             int id=GetDlgCtrlID(GetFocus());
             int target=id+(m.wParam==VK_UP ? -1 : 1);
-            if (tile(id) && tile(target)) moveTile(id,target);
+            if (tile(id) && tile(target)) moveTile(p.slots[id-First].index,target);
             continue;
         }
         if (m.message==WM_MOUSEMOVE || m.message==WM_MOUSELEAVE || m.message==WM_KEYDOWN) {
@@ -574,6 +754,18 @@ static bool run(Panel& p) {
             }
         }
         if (m.message==WM_KEYDOWN) {
+            if (p.editing && (m.wParam==VK_ESCAPE || m.wParam==VK_RETURN)) {
+                endEdit(m.wParam==VK_RETURN && GetFocus()!=child(Cancel));
+                continue;
+            }
+            if (!p.editing && !p.searching) {
+                int id=GetDlgCtrlID(GetFocus());
+                if (GetKeyState(VK_CONTROL)<0 && m.wParam=='N') {editGroup(1);continue;}
+                if (heading(id) && (m.wParam==VK_F2 || m.wParam==VK_DELETE)) {
+                    editGroup(m.wParam==VK_F2 ? 3 : 4,id);
+                    continue;
+                }
+            }
             if (m.wParam==VK_ESCAPE) {
                 if (p.searching) {
                     p.busy=true;
@@ -594,7 +786,7 @@ static bool run(Panel& p) {
                 else for (int i=0;i<p.used;++i) if (p.slots[i].kind==3) { command(First+i); break; }
                 continue;
             }
-            if (GetKeyState(VK_CONTROL)<0 && (m.wParam=='F' || m.wParam=='K')) {
+            if (!p.editing && GetKeyState(VK_CONTROL)<0 && (m.wParam=='F' || m.wParam=='K')) {
                 p.searching=true;
                 refresh();
                 SetFocus(p.edit);
@@ -602,7 +794,7 @@ static bool run(Panel& p) {
                 continue;
             }
         }
-        if (m.message==WM_CHAR && m.hwnd!=p.edit && m.wParam>32) {
+        if (!p.editing && m.message==WM_CHAR && m.hwnd!=p.edit && m.wParam>32) {
             p.searching=true;
             refresh();
             SetFocus(p.edit);
@@ -613,7 +805,7 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,Update update,Reorder reorder,Detect detect,int mode,const wchar_t* version,bool demo,bool tray) {
+extern "C" int show_panel(void* ctx,Update update,Reorder reorder,EditGroup group,Detect detect,int mode,const wchar_t* version,bool demo,bool tray) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
@@ -629,6 +821,7 @@ extern "C" int show_panel(void* ctx,Update update,Reorder reorder,Detect detect,
     current=&p;
     p.model=ctx; p.update=update; p.version=version; p.demo=demo;
     p.reorder=reorder;
+    p.group=group;
     p.detect=detect; p.mode=mode;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
     bool ok=run(p);

@@ -29,6 +29,7 @@ struct Profile {
     name: String,
     trigger: Option<String>,
     rules: Vec<Rule>,
+    groups: BTreeSet<Vec<String>>,
 }
 
 struct Config {
@@ -55,10 +56,19 @@ fn executable(s: &str) -> Result<String> {
 
 fn label(s: &str) -> bool {
     !s.is_empty()
+        && !s.chars().any(char::is_control)
         && s.len() <= 256
         && s.trim() == s
         && !s.contains(['/', '\\'])
         && !matches!(s, "." | "..")
+}
+
+fn group_path(path: &str) -> Result<Vec<String>> {
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.len() > 3 || !parts.iter().all(|s| label(s)) {
+        return Err("group");
+    }
+    Ok(parts.into_iter().map(str::to_owned).collect())
 }
 
 fn parse(text: &str) -> Result<Config> {
@@ -98,11 +108,22 @@ fn parse(text: &str) -> Result<Config> {
                     Some(executable(trigger)?)
                 };
                 profiles.push(Profile {
+                    groups: BTreeSet::new(),
                     name: name.to_string(),
                     trigger,
                     rules: vec![],
                 });
                 apps.clear();
+            }
+            ["group", path] => {
+                if !profiles
+                    .last_mut()
+                    .ok_or("profile")?
+                    .groups
+                    .insert(group_path(path)?)
+                {
+                    return Err("duplicate");
+                }
             }
             ["app", path, place, closed] => {
                 let profile = profiles.last_mut().ok_or("profile")?;
@@ -115,15 +136,7 @@ fn parse(text: &str) -> Result<Config> {
                     "panel" => Place::Panel,
                     "hide" => Place::Hide,
                     other => {
-                        let parts: Vec<_> = other
-                            .strip_prefix("group:")
-                            .ok_or("place")?
-                            .split('/')
-                            .collect();
-                        if parts.len() > 3 || !parts.iter().all(|s| label(s)) {
-                            return Err("group");
-                        }
-                        Place::Group(parts.into_iter().map(str::to_owned).collect())
+                        Place::Group(group_path(other.strip_prefix("group:").ok_or("place")?)?)
                     }
                 };
                 let launch = match *closed {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0
+
+- Create groups directly in the panel, including empty groups and subgroups up to three levels deep. Rename a whole subtree or confirm deletion to move its contents up one level. Conflicting sibling names block the operation.
+- Drop between tiles, insert before or after a tile, swap positions within a group, or automatically adopt another tile's group. Move a tile to the panel header for root placement or to Back for the parent. Use the wheel to change pages during a drag.
+- Added insertion markers, localized drop hints, keyboard shortcuts and an inline name editor. Refresh group tray buttons after edits. Demo changes stay in memory.
+- Added optional `group` records to local and portable TSV settings. Existing profiles still load. Older builds cannot read the new records; keep a backup before downgrading.
+- Extended model and Windows desktop tests for exact insertion, empty groups, nested renames, collision protection, deletion, cancellation and preservation of app rules.
+
 ## 0.9.0
 
 - Defer resident panel controls, fonts and initial layout until the first opening. Continue registering group shortcuts and following process triggers while the panel has never been shown.

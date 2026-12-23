@@ -1,4 +1,5 @@
 use super::*;
+mod groups;
 mod order;
 
 const DEMO: &str = "tray-commander:1
@@ -49,6 +50,16 @@ impl View {
         let start = if search { &[][..] } else { &self.path[..] };
         if !start.is_empty() {
             rows.push(Item::Back);
+        }
+        if !search {
+            for path in &profile.groups {
+                if let Some(tail) = path.strip_prefix(start) {
+                    let mut group = &mut root;
+                    for part in tail {
+                        group = group.children.entry(part.clone()).or_default();
+                    }
+                }
+            }
         }
         for (index, rule) in profile.rules.iter().enumerate() {
             let path = match &rule.place {
@@ -117,14 +128,19 @@ struct Panel {
     demo: bool,
 }
 
-fn roots(profile: &Profile) -> Vec<String> {
+fn paths(profile: &Profile) -> impl Iterator<Item = &Vec<String>> {
     profile
-        .rules
+        .groups
         .iter()
-        .filter_map(|rule| match &rule.place {
-            Place::Group(parts) => parts.first(),
+        .chain(profile.rules.iter().filter_map(|rule| match &rule.place {
+            Place::Group(path) => Some(path),
             _ => None,
-        })
+        }))
+}
+
+fn roots(profile: &Profile) -> Vec<String> {
+    paths(profile)
+        .filter_map(|path| path.first())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .take(16)
@@ -165,7 +181,8 @@ unsafe extern "C" {
     fn show_panel(
         ctx: *mut c_void,
         update: Update,
-        reorder: extern "C" fn(*mut c_void, usize, usize) -> i32,
+        reorder: extern "C" fn(*mut c_void, usize, usize, i32) -> i32,
+        group: extern "C" fn(*mut c_void, i32, usize, *mut u16, usize) -> i32,
         detect: extern "C" fn(*mut c_void) -> i32,
         mode: i32,
         version: *const u16,
@@ -237,7 +254,7 @@ extern "C" fn update(
                     .map(|s| label(s, translate))
                     .unwrap_or_default();
                 let back = if en { "Back" } else { "Назад" };
-                emit(2, i, wide(&format!("‹  {back}    {name}")).as_ptr());
+                emit(6, i, wide(&format!("‹  {back}    {name}")).as_ptr());
             }
             Item::Heading(path, count, open) => {
                 let name = path
@@ -331,6 +348,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
             std::ptr::from_mut(&mut panel).cast(),
             update,
             order::reorder,
+            groups::edit,
             detect,
             mode,
             version.as_ptr(),

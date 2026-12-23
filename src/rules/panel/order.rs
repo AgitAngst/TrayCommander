@@ -1,27 +1,42 @@
 use super::*;
 
 impl Panel {
-    fn move_app(&mut self, from: usize, to: usize) -> Result<bool> {
+    fn move_app(&mut self, from: usize, to: usize, zone: i32) -> Result<bool> {
         let Some(Item::App(src)) = self.rows.get(from) else {
             return Ok(false);
         };
         let profile = &self.config.profiles[self.selected];
-        let (dest, place) = match self.rows.get(to) {
-            Some(Item::App(dst)) if dst != src => (*dst, profile.rules[*dst].place.clone()),
-            Some(Item::Heading(path, ..)) => {
-                let target = Place::Group(path.clone());
-                let Some(last) = profile.rules.iter().rposition(|r| r.place == target) else {
-                    return self.commit_move(*src, *src, &target);
-                };
-                let insert = if *src > last { last + 1 } else { last };
-                return self.commit_move(*src, insert, &target);
+        if let Some(Item::App(dst)) = self.rows.get(to) {
+            if src == dst {
+                return Ok(false);
             }
+            let target = profile.rules[*dst].place.clone();
+            let swap = zone == 0 && target == profile.rules[*src].place;
+            let dest = if swap {
+                *dst
+            } else {
+                dst - usize::from(src < dst) + usize::from(zone > 0)
+            };
+            return self.commit_move(*src, dest, &target, swap);
+        }
+        let target = match self.rows.get(to) {
+            Some(Item::Heading(path, ..)) => Place::Group(path.clone()),
+            Some(Item::Back) if self.view.path.len() > 1 => {
+                Place::Group(self.view.path[..self.view.path.len() - 1].to_vec())
+            }
+            Some(Item::Back) => Place::Panel,
+            None if to == usize::MAX => Place::Panel,
             _ => return Ok(false),
         };
-        self.commit_move(*src, dest, &place)
+        let dest = profile
+            .rules
+            .iter()
+            .rposition(|r| r.place == target)
+            .map_or(*src, |last| last + usize::from(*src > last));
+        self.commit_move(*src, dest, &target, false)
     }
 
-    fn commit_move(&mut self, src: usize, dst: usize, target: &Place) -> Result<bool> {
+    fn commit_move(&mut self, src: usize, dst: usize, target: &Place, swap: bool) -> Result<bool> {
         let place = match target {
             Place::Panel => "panel".to_string(),
             Place::Group(names) => format!("group:{}", names.join("/")),
@@ -45,8 +60,12 @@ impl Panel {
         lines[path] = &changed;
         // Сохраняем на месте строки заголовков и пустые строки.
         let mut apps: Vec<_> = positions.iter().map(|i| lines[*i]).collect();
-        let moved = apps.remove(src);
-        apps.insert(dst, moved);
+        if swap {
+            apps.swap(src, dst);
+        } else {
+            let moved = apps.remove(src);
+            apps.insert(dst, moved);
+        }
         for (i, line) in positions.into_iter().zip(apps) {
             lines[i] = line;
         }
@@ -59,32 +78,26 @@ impl Panel {
                 next.push('\n');
             }
         }
-        if next == self.source {
-            return Ok(false);
+        let profile = &self.config.profiles[self.selected];
+        if let Place::Group(path) = &profile.rules[src].place
+            && target != &profile.rules[src].place
+            && !profile.groups.contains(path)
+            && !profile
+                .rules
+                .iter()
+                .enumerate()
+                .any(|(i, r)| i != src && r.place == profile.rules[src].place)
+        {
+            next = groups::declare(&next, self.selected, path);
         }
-        let config = parse(&next)?;
-        if let Some(file) = &self.file {
-            if read(file, false)? != self.source {
-                return Err("conflict");
-            }
-            save(file, &next, true)?;
-        }
-        self.source = next;
-        self.config = config;
-        self.roots = roots(&self.config.profiles[self.selected]);
-        self.rows.clear();
-        Ok(true)
+        self.persist(next)
     }
 }
 
-pub(super) extern "C" fn reorder(ctx: *mut c_void, from: usize, to: usize) -> i32 {
+pub(super) extern "C" fn reorder(ctx: *mut c_void, from: usize, to: usize, zone: i32) -> i32 {
     // SAFETY: отдельный синхронный вызов из цикла окна вне построения списка.
     let panel = unsafe { &mut *ctx.cast::<Panel>() };
-    match panel.move_app(from, to) {
-        Ok(changed) => i32::from(changed),
-        Err("conflict") => -2,
-        Err(_) => -1,
-    }
+    groups::status(panel.move_app(from, to, zone))
 }
 
 #[cfg(test)]
@@ -109,10 +122,11 @@ mod tests {
     fn reorder_and_move() {
         let mut p = example();
         let other = p.source.split_once("profile\tРабота").unwrap().1.to_owned();
-        assert!(p.move_app(1, 3).unwrap());
+        assert!(p.move_app(1, 3, 0).unwrap());
         assert_eq!(app_name(&p.config.profiles[0].rules[2]), "wireleaf.exe");
+        assert_eq!(app_name(&p.config.profiles[0].rules[0]), "relay.exe");
         p.rows = p.view.rows(&p.config.profiles[0], "");
-        assert!(p.move_app(3, 4).unwrap());
+        assert!(p.move_app(3, 4, 0).unwrap());
         assert!(
             p.source
                 .contains("Wireleaf.exe\tgroup:Устройства\tremember\r\n")
@@ -128,12 +142,46 @@ mod tests {
             .write_all(p.source.as_bytes())
             .unwrap();
         p.file = Some(file.clone());
-        assert!(p.move_app(1, 2).unwrap());
+        assert!(p.move_app(1, 2, 0).unwrap());
         assert_eq!(read(&file, false).unwrap(), p.source);
         p.rows = p.view.rows(&p.config.profiles[0], "");
         fs::write(&file, DEFAULT).unwrap();
-        assert_eq!(p.move_app(1, 2), Err("conflict"));
+        assert_eq!(p.move_app(1, 2, 0), Err("conflict"));
         assert_eq!(read(&file, false).unwrap(), DEFAULT);
         fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn drop_to_parent_and_root_keeps_empty_group() {
+        let mut p = example();
+        p.selected = 1;
+        p.view.path = vec!["Связь".into(), "Команда".into(), "Чат".into()];
+        p.rows = p.view.rows(&p.config.profiles[1], "");
+        p.move_app(1, 0, 0).unwrap();
+        assert!(
+            p.source
+                .contains("Relay.exe\tgroup:Связь/Команда\tremember")
+        );
+        assert!(p.source.contains("group\tСвязь/Команда/Чат\r\n"));
+        p.view.path.pop();
+        p.rows = p.view.rows(&p.config.profiles[1], "");
+        p.move_app(1, usize::MAX, 0).unwrap();
+        assert!(p.source.contains("Relay.exe\tpanel\tremember"));
+    }
+
+    #[test]
+    fn insert_at_edges_and_adopt_group() {
+        for (zone, pos) in [(-1, 2), (0, 2), (1, 3)] {
+            let mut p = example();
+            p.move_app(1, 5, zone).unwrap();
+            let rule = &p.config.profiles[0].rules[pos];
+            assert_eq!(app_name(rule), "wireleaf.exe");
+            assert_eq!(rule.place, Place::Group(vec!["Устройства".into()]));
+        }
+        let mut p = example();
+        p.move_app(1, 3, -1).unwrap();
+        assert_eq!(app_name(&p.config.profiles[0].rules[1]), "wireleaf.exe");
+        p.rows = p.view.rows(&p.config.profiles[0], "");
+        p.move_app(3, 1, 1).unwrap();
+        assert_eq!(app_name(&p.config.profiles[0].rules[1]), "relay.exe");
     }
 }

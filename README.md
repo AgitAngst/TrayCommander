@@ -15,7 +15,9 @@ Download `tray-commander.exe` from [Releases](https://github.com/AgitAngst/TrayC
 
 The first command opens a temporary panel. The second starts a resident demo with a main button and three group buttons. Right-click a Tray Commander button and select **Exit** to stop it.
 
-Use `--panel` or `--tray` for your own rules. Place `--portable` before the command to use settings beside the executable. **Dragging a tile in a non-demo panel saves the new order to the rules file.** Export a backup before importing a replacement.
+Click **+ Group** to create a group. Right-click its heading to create a subgroup, rename or delete it. Drop on the left or right edge of a tile to insert before or after it. Drop in the center to swap within a group or join the destination group. The panel header moves a tile back to the root.
+
+Use `--panel` or `--tray` for your own rules. Place `--portable` before the command to use settings beside the executable. **Dragging tiles or editing groups outside the demo saves changes to the rules file.** Export a backup before importing a replacement or downgrading.
 
 ## Build and test
 
@@ -29,7 +31,7 @@ cargo build --release --locked -j 4
 .\target\release\tray-commander.exe --demo
 ```
 
-Tested locally on Windows 10 build 19045. Windows 11 desktop validation is pending. Some read-only diagnostics rely on undocumented Windows shell interfaces and may be unavailable. Interactive tests are separate from the automated build.
+Tested locally on Windows 10 build 19045. A user confirmed the previous 0.9.0.11 preview on Windows 11; the new group editor still needs Windows 11 validation. Some read-only diagnostics rely on undocumented Windows shell interfaces and may be unavailable. Interactive tests are separate from the automated build.
 
 ## Documentation
 
