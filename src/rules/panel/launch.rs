@@ -1,7 +1,7 @@
 use super::*;
 use std::process::{Command, Stdio};
 
-fn snapshot<'a>(apps: impl Iterator<Item = &'a Rule>) -> Option<Processes> {
+pub(super) fn snapshot<'a>(apps: impl Iterator<Item = &'a Rule>) -> Option<Processes> {
     let mut list = Processes::default();
     list.candidates
         .extend(apps.map(|rule| app_name(rule).to_owned()));

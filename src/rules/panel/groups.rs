@@ -32,6 +32,7 @@ impl Panel {
             save(file, &next, true)?;
         }
         self.source = next;
+        self.events = events::Tracker::default();
         self.config = config;
         self.roots = roots(&self.config.profiles[self.selected]);
         self.rows.clear();
@@ -152,6 +153,11 @@ impl Panel {
             let ending = &raw[line.len()..];
             let fields: Vec<_> = line.split('\t').collect();
             match fields.as_slice() {
+                ["notify", root, id] if old.len() == 1 && old[0] == *root => {
+                    if !deleting {
+                        next.push_str(&format!("notify\t{}\t{id}{ending}", target[0]));
+                    }
+                }
                 ["icon", root, source] if old.len() == 1 && old[0] == *root => {
                     if !deleting {
                         next.push_str(&format!("icon\t{}\t{source}{ending}", target[0]));
@@ -266,6 +272,7 @@ mod tests {
             rows: vec![],
             click: None,
             approved: BTreeSet::new(),
+            events: events::Tracker::default(),
             demo: true,
         }
     }

@@ -1,4 +1,5 @@
 use super::*;
+mod events;
 mod groups;
 mod launch;
 mod order;
@@ -120,6 +121,7 @@ fn app_name(rule: &Rule) -> &str {
 }
 
 struct Panel {
+    events: events::Tracker,
     source: String,
     file: Option<PathBuf>,
     config: Config,
@@ -229,6 +231,10 @@ extern "C" fn update(
 ) {
     // SAFETY: show_panel передаёт контекст и строку на время одного вызова без вложенности.
     let panel = unsafe { &mut *ctx.cast::<Panel>() };
+    if (8..=10).contains(&action) {
+        events::update(panel, action, index, emit);
+        return;
+    }
     // Список в трее не зависит от свёрнутых секций и не меняет открытую папку.
     if action == 6 || action == 7 {
         if let Some(root) = index.checked_sub(1).and_then(|i| panel.roots.get(i)) {
@@ -263,6 +269,7 @@ extern "C" fn update(
     let query = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
     match action {
         1 if index < panel.config.profiles.len() => {
+            panel.events = events::Tracker::default();
             panel.selected = index;
             panel.roots = roots(&panel.config.profiles[index]);
             panel.view.path.clear();
@@ -283,6 +290,7 @@ extern "C" fn update(
     let translate = panel.demo && en;
     for (i, name) in panel.roots.iter().enumerate() {
         emit(5, i + 1, wide(label(name, translate)).as_ptr());
+        panel.events.emit(i, emit);
     }
     if action == 5 {
         emit(1, panel.selected, wide("").as_ptr());
@@ -430,6 +438,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         rows: vec![],
         click: None,
         approved: BTreeSet::new(),
+        events: events::Tracker::default(),
         demo,
     };
     let version = wide(env!("CARGO_PKG_VERSION"));
@@ -495,6 +504,7 @@ fn tray_targets() {
         rows: vec![],
         click: None,
         approved: BTreeSet::new(),
+        events: events::Tracker::default(),
         demo: true,
     };
     assert_eq!(panel.roots, ["Связь", "Устройства", "Утилиты"]);

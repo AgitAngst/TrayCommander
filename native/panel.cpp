@@ -55,6 +55,7 @@ struct Panel {
     UINT waiting;
     DWORD entered, outside;
     bool preview;
+    bool watching,changed,unavailable;
     States states;
     Launch launch;
     int pending, pressed;
@@ -137,6 +138,13 @@ static void updateApps(Panel& p) {
 }
 static void emit(int kind,size_t index,const wchar_t* text) {
     auto& p=*current;
+    if (kind==116) {p.unavailable=index!=0;return;}
+    if (kind>=100 && kind<116) {
+        auto& count=p.tray.events[kind-99];
+        if (count!=index) p.changed=true;
+        count=static_cast<UINT>(index);
+        return;
+    }
     if (kind==7) {
         if (p.lines++/capacity!=p.page) return;
         int row=p.used++;
@@ -594,6 +602,7 @@ static void restoreTray(bool retry=false) {
     if (p.waiting) stopHover(p);
     KillTimer(p.win,1);
     if (!retry) p.tray.retries=0;
+    p.tray.english=p.en;
     bool mainReady=p.tray.sync(p.win);
     if (p.tray.retry() && SetTimer(p.win,1,1000,nullptr)) return;
     if (!mainReady) PostQuitMessage(1);
@@ -681,6 +690,18 @@ static void updateResult() {
     p.service(p.updates,7,p.release);
     if (result<0 && (p.manualCheck || result!=-1)) updateError(result);
 }
+static void readEvents(Panel& p,int action,UINT seen) {
+    p.changed=false;
+    p.update(p.model,action,seen,L"",0,p.en,emit);
+    if (p.changed) restoreTray();
+}
+static bool watchEvents(Panel& p,bool enabled) {
+    if (enabled && !SetTimer(p.win,10,5000,nullptr)) return false;
+    if (!enabled) KillTimer(p.win,10);
+    p.watching=enabled;
+    readEvents(p,enabled ? 8 : 9,0);
+    return true;
+}
 static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
@@ -697,6 +718,13 @@ static void choose(bool options) {
                 tr(L"Наведение: 900 мс",L"Hover: 900 ms")};
             for (int i=0;i<4;++i) AppendMenuW(m,MF_STRING|(p.hoverMode==i ? MF_CHECKED : 0),11+i,delays[i]);
             AppendMenuW(m,MF_STRING,15,tr(L"ⓘ О наведении",L"ⓘ About hover"));
+            if (!p.demo) {
+                AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(m,MF_STRING|(p.watching ? MF_CHECKED : 0),16,tr(L"Считать события групп",L"Count group events"));
+                AppendMenuW(m,MF_STRING,17,p.unavailable ?
+                    tr(L"ⓘ Уведомления недоступны",L"ⓘ Notifications unavailable") :
+                    tr(L"ⓘ О событиях",L"ⓘ About events"));
+            }
             AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             AppendMenuW(m,MF_STRING|(p.checking ? MF_GRAYED : 0),6,p.checking ?
                 tr(L"Проверка обновлений…",L"Checking for updates…") : tr(L"Проверить обновления",L"Check for updates"));
@@ -718,6 +746,18 @@ static void choose(bool options) {
     if (options) DestroyMenu(m);
     if (!n) return;
     if (options) {
+        if (n==16) {
+            bool enable=!p.watching;
+            if (p.setting(p.model,1,enable)<0 || !watchEvents(p,enable))
+                notice(tr(L"Не удалось изменить счётчики. Проверьте доступ к настройкам.",
+                    L"Cannot change counters. Check access to settings."),MB_ICONWARNING);
+            return;
+        }
+        if (n==17) {
+            notice(tr(L"Считаются запуски и завершения приложений. Для уведомлений Windows добавьте правило notify с идентификатором приложения. Текст не читается. Откройте группу, чтобы сбросить счётчик. Если доступ запрещён, проверьте разрешения Windows.",
+                L"Counts app starts and exits. For Windows notifications add a notify rule with the app ID. Text is not read. Open the group to clear its count. If access is denied, check Windows permissions."));
+            return;
+        }
         if (n>=11 && n<=14) {
             int mode=p.setting(p.model,0,n-11);
             if (mode<0) notice(tr(L"Не удалось сохранить задержку. Проверьте права на папку настроек.",
@@ -1076,6 +1116,7 @@ static void openTray(UINT index,bool list,bool preview) {
     p.page=0;
     p.tray.opened=index;
     p.tray.recent=false;
+    if (p.watching && index) readEvents(p,10,index);
     refresh(4,index);
     if (p.flyout) startMotion(p);
     p.preview=preview;
@@ -1137,6 +1178,7 @@ static void chooseIcon(UINT index,int mode) {
         notice(tr(L"Не удалось сохранить значок. Проверьте файл правил.",L"Could not save the icon. Check the rules file."),MB_ICONWARNING);
         return;
     }
+    if (p.watching) readEvents(p,10,0);
     if (IsWindowVisible(p.win)) refresh();
     restoreTray();
 }
@@ -1171,6 +1213,11 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
         if (!m) return;
         AppendMenuW(m,MF_STRING,1,index ? tr(L"Открыть группу",L"Open group") : tr(L"Открыть панель",L"Open panel"));
         if (index) {
+            if (p.watching) {
+                wchar_t summary[64]{};
+                swprintf_s(summary,tr(L"События: %u",L"Events: %u"),tray.events[index]);
+                AppendMenuW(m,MF_STRING|MF_GRAYED,0,summary);
+            }
             AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             const wchar_t* items[]={tr(L"Номер группы",L"Group number"),tr(L"Коллаж приложений",L"App collage"),
                 tr(L"Выбрать значок ICO…",L"Choose ICO file…")};
@@ -1220,6 +1267,11 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==10) {
+            if (p.watching && !p.menu && !p.busy && !p.editing && !p.drag)
+                readEvents(p,8,p.flyout && IsWindowVisible(w) ? p.tray.opened : 0);
+            return 0;
+        }
         if (msg==WM_TIMER && wp==9) {hoverTick(p);return 0;}
         if (msg==WM_TIMER && wp==8) {
             if (IsWindowVisible(w) && !p.busy && !p.menu && !p.editing && !p.pending &&
@@ -1373,6 +1425,8 @@ static bool run(Panel& p) {
         if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;
         p.updateMode=p.service(p.updates,0,p.release);
         p.hoverMode=p.setting(p.model,0,-1);
+        if (!p.demo && p.setting(p.model,1,-1)==1 && !watchEvents(p,true))
+            notice(tr(L"Не удалось включить счётчики.",L"Could not start counters."),MB_ICONWARNING);
         wchar_t restart[2]{};
         bool restarted=GetEnvironmentVariableW(L"TRAY_COMMANDER_RESTART",restart,2)==1 && restart[0]==L'1';
         if (restarted) {

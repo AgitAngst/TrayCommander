@@ -13,8 +13,10 @@ struct Tray {
     bool recent=false;
     HICON (*custom)(UINT)=nullptr;
     UINT style[limit+1]{};
+    UINT events[limit+1]{};
+    bool english=false;
 
-    static HICON image(UINT index) {
+    static HICON image(UINT index,bool alert=false) {
         // Прямой ARGB без шрифтов и внешних файлов, рисунок на сетке 16×16.
         BITMAPINFO info{};
         auto& h=info.bmiHeader;
@@ -42,6 +44,7 @@ struct Tray {
                 }
             }
             static_cast<DWORD*>(bits)[32*y+x]=outside ? 0 :
+                alert ? (ink ? 0xff06142e : (x<2 || y<2 || x>=30 || y>=30) ? 0xffffffff : 0xff6c9ef8) :
                 index ? (ink ? 0xffffffff : 0xff2a5fd0) : (ink ? 0xff06142e : 0xff6c9ef8);
         }
         ICONINFO icon{};
@@ -82,9 +85,10 @@ struct Tray {
             auto d=data(w,i);
             d.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;
             d.uCallbackMessage=callback;
-            if (i) _snwprintf_s(d.szTip,_TRUNCATE,L"Tray Commander · %u · %s",i,names[i]);
+            if (events[i]) _snwprintf_s(d.szTip,_TRUNCATE,english ? L"Events: %u · %s" : L"События: %u · %s",events[i],names[i]);
+            else if (i) _snwprintf_s(d.szTip,_TRUNCATE,L"Tray Commander · %u · %s",i,names[i]);
             else wcscpy_s(d.szTip,L"Tray Commander");
-            d.hIcon=i && custom ? custom(i) : nullptr;
+            d.hIcon=events[i] ? image(min(9u,events[i]),true) : i && custom ? custom(i) : nullptr;
             if (!d.hIcon) d.hIcon=image(i);
             if (!d.hIcon) {
                 incomplete=true;

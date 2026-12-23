@@ -27,6 +27,7 @@ struct Rule {
 }
 
 struct Profile {
+    notifications: BTreeMap<String, String>,
     icons: BTreeMap<String, String>,
     name: String,
     trigger: Option<String>,
@@ -114,6 +115,7 @@ fn parse(text: &str) -> Result<Config> {
                     Some(executable(trigger)?)
                 };
                 profiles.push(Profile {
+                    notifications: BTreeMap::new(),
                     icons: BTreeMap::new(),
                     groups: BTreeSet::new(),
                     name: name.to_string(),
@@ -121,6 +123,20 @@ fn parse(text: &str) -> Result<Config> {
                     rules: vec![],
                 });
                 apps.clear();
+            }
+            ["notify", group, id] => {
+                if !label(group) || id.is_empty() || id.len() > 512 || id.trim() != *id {
+                    return Err("notify");
+                }
+                if profiles
+                    .last_mut()
+                    .ok_or("profile")?
+                    .notifications
+                    .insert(id.to_string(), group.to_string())
+                    .is_some()
+                {
+                    return Err("duplicate");
+                }
             }
             ["icon", group, source] => {
                 if !label(group)

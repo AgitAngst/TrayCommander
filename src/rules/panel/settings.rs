@@ -32,6 +32,7 @@ pub(super) extern "C" fn setting(ctx: *mut c_void, key: i32, value: i32) -> i32 
     }
     let Some(path) = &panel.file else { return -1 };
     match key {
+        1 => preference(&path.with_extension("events"), &["off", "on"], value),
         0 => preference(
             &path.with_extension("hover"),
             &["off", "250", "500", "900"],

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0
+
+- Enable group event counters in the tray panel options. Detect application starts and exits in the active profile and its nested groups. The initial snapshot does not count as activity.
+- Map Windows toast notifications to groups with optional `notify` rows and exact AppUserModelIDs. Older versions require removing those rows. Use existing Windows permissions only. Process changes remain available if Windows denies access.
+- Highlight group buttons until viewed, showing up to nine on the button and a larger count in its tooltip and menu. Counts represent observed changes, not unread messages. Five-second snapshots can miss brief events.
+- Keep counters in memory. Do not extract notification text. Monitoring is off by default and disabled in demo mode.
+
 ## 1.9.0
 
 - Right-click a tray group to choose a local ICO file, show an app collage or restore its number. The menu marks the current choice.
