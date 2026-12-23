@@ -14,6 +14,7 @@ fn main() {
     for lib in [
         "user32",
         "comctl32",
+        "dwmapi",
         "gdi32",
         "advapi32",
         "shell32",

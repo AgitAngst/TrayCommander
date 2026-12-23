@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Fixed a source of flashing at the right edge of the desktop when switching tray groups. Keep the popup compact until the editor is explicitly opened.
+- Hide the popup before releasing its icon handles, clipping region and animation layer. Cancel interrupted slides without moving the window to their final frame. Suppress overlapping DWM transitions on the resident window.
+- Added a desktop regression check that switches groups twelve times during animation, checks the hidden popup size and verifies the original editor bounds on return.
+
 ## 1.2.0
 
 - Replaced the vertical tray group list with a rounded, content-sized grid inspired by Windows 11. Each row fits up to five icons. Filenames remain available as tooltips and accessible button names.

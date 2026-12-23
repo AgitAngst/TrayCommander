@@ -71,10 +71,33 @@ def check(exe):
                                creationflags=CREATE)
         if other.returncode != 1 or b"already running" not in other.stderr:
             raise RuntimeError("Duplicate instance not rejected")
-        post(CALLBACK, 0, (3 << 16) | 0x400)  # NIN_SELECT: вторая группа
-        rows(4)
         user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
         user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+
+        def bounds():
+            r = wt.RECT()
+            if not user.GetWindowRect(w, ct.byref(r)):
+                raise ct.WinError(ct.get_last_error())
+            return r.left, r.top, r.right-r.left, r.bottom-r.top
+
+        normal = bounds()
+        post(CALLBACK, 0, (2 << 16) | 0x400)
+        rows(3)
+        for group in (3, 4, 2) * 4:
+            if not user.PostMessageW(w, CALLBACK, 0, (group << 16) | 0x400):
+                raise ct.WinError(ct.get_last_error())
+            until = time.monotonic() + 0.055
+            while time.monotonic() < until:
+                if bounds()[2] >= normal[2]:
+                    raise RuntimeError("Editor geometry during group switch")
+                time.sleep(0.002)
+        rows(3)
+        post(0x10)
+        rows(0)
+        if bounds()[2] >= normal[2]:
+            raise RuntimeError("Hidden grid restored editor geometry")
+        post(CALLBACK, 0, (3 << 16) | 0x400)  # NIN_SELECT: вторая группа
+        rows(4)
         time.sleep(0.12)
         previous = None
         for i, name in enumerate(("wave.exe", "lens.exe", "screen.exe", "pocket.exe")):
@@ -90,6 +113,8 @@ def check(exe):
             raise RuntimeError("Unexpected toolbar in icon grid")
         post(0x111, 10)  # Открыть группу в редакторе
         rows(5)
+        if bounds() != normal:
+            raise RuntimeError("Editor geometry not restored")
         post(CALLBACK, 0, (1 << 16) | 0x401)  # NIN_KEYSELECT: корень
         rows(14)
         post(CALLBACK, 0, (1 << 16) | 0x400)

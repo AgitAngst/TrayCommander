@@ -2,6 +2,8 @@
 #define UNICODE
 #include <windows.h>
 #include <commctrl.h>
+#include <dwmapi.h>
+#undef small
 #include <cwchar>
 #include <initializer_list>
 #include <stdint.h>
@@ -215,22 +217,32 @@ static void listGroup(Panel& p) {
     if (region && !SetWindowRgn(p.win,region,FALSE)) DeleteObject(region);
     RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
-static void leaveList(Panel& p) {
+static void hideTray(Panel& p) {
+    // WM_SHOWWINDOW приходит до скрытия. Дождаться возврата из ShowWindow,
+    // прежде чем менять слой, область окна и дочерние элементы.
+    if (IsWindowVisible(p.win)) {
+        bool busy=p.busy;
+        p.busy=true;
+        ShowWindow(p.win,SW_HIDE);
+        p.busy=busy;
+    }
     if (!p.flyout) return;
-    finishMotion(p);
-    // Снимаем слой только после скрытия, чтобы последний кадр не мигал.
+    KillTimer(p.win,3);
+    p.animating=false;
+    p.flyout=false;
+    p.page=0;
+    clearIcons(p);
     auto style=GetWindowLongPtrW(p.win,GWL_EXSTYLE);
     if (style&WS_EX_LAYERED) SetWindowLongPtrW(p.win,GWL_EXSTYLE,style&~static_cast<LONG_PTR>(WS_EX_LAYERED));
     SetWindowRgn(p.win,nullptr,FALSE);
-    p.flyout=false;
-    clearIcons(p);
+}
+static void restoreEditor(Panel& p) {
     auto r=p.normal;
     SetWindowPos(p.win,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER);
     place(child(Mode),218,9,78,30);
     place(child(Prev),256,362,36,30);
     place(child(Next),296,362,36,30);
     for (int id:{Mode,Options,Profile}) ShowWindow(child(id),SW_SHOWNA);
-    p.page=0;
 }
 static void refresh(int action=0,size_t index=0,bool paging=false) {
     auto& p=*current;
@@ -722,13 +734,11 @@ static bool prepare(Panel& p);
 static void openTray(UINT index,bool list) {
     auto& p=*current;
     if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
-    if (IsWindowVisible(p.win)) ShowWindow(p.win,SW_HIDE);
-    leaveList(p);
+    hideTray(p);
     if (list && index) {
-        GetWindowRect(p.win,&p.normal);
         p.flyout=true;
         p.searching=false;
-    }
+    } else restoreEditor(p);
     p.page=0;
     p.tray.opened=index;
     p.tray.recent=false;
@@ -751,7 +761,7 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
         if (tray.opened==index && (IsWindowVisible(p.win) ||
             (tray.recent && GetTickCount()-tray.dismissed<300))) {
             tray.recent=false;
-            ShowWindow(p.win,SW_HIDE);
+            hideTray(p);
         } else openTray(index,true);
     } else if (modern ? event==WM_CONTEXTMENU : event==WM_RBUTTONUP) {
         HMENU m=CreatePopupMenu();
@@ -779,9 +789,6 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     switch (msg) {
-    case WM_SHOWWINDOW:
-        if (!wp && p.flyout) leaveList(p);
-        break;
     case WM_CONTEXTMENU:
         if (reinterpret_cast<HWND>(wp)!=w && heading(GetDlgCtrlID(reinterpret_cast<HWND>(wp)))) {
             groupMenu(GetDlgCtrlID(reinterpret_cast<HWND>(wp)));
@@ -802,7 +809,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_CLOSE:
         if (p.editing) endEdit(false);
-        if (p.tray.enabled) { ShowWindow(w,SW_HIDE); return 0; }
+        if (p.tray.enabled) { hideTray(p); return 0; }
         break;
     case WM_ACTIVATE:
         if (LOWORD(wp)==WA_INACTIVE && !p.menu && !p.busy && IsWindowVisible(w)) {
@@ -810,7 +817,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
             if (p.tray.enabled) {
                 p.tray.recent=true;
                 p.tray.dismissed=GetTickCount();
-                ShowWindow(w,SW_HIDE);
+                hideTray(p);
             } else PostMessageW(w,WM_CLOSE,0,0);
         }
         break;
@@ -905,6 +912,12 @@ static bool run(Panel& p) {
         WS_POPUP|WS_CLIPCHILDREN,work.right-px(352),work.bottom-px(412),px(344),px(404),
         nullptr,nullptr,cls.hInstance,nullptr);
     if (!p.win || (!p.tray.enabled && !prepare(p))) return false;
+    if (p.tray.enabled) {
+        if (!GetWindowRect(p.win,&p.normal)) return false;
+        // Собственная анимация группы не должна накладываться на переходы DWM.
+        BOOL disable=TRUE;
+        DwmSetWindowAttribute(p.win,DWMWA_TRANSITIONS_FORCEDISABLED,&disable,sizeof(disable));
+    }
     p.busy=false;
     refresh();
     if (p.tray.enabled) {
