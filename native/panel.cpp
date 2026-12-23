@@ -16,6 +16,7 @@ using Reorder = int (*)(void*,size_t,size_t,int);
 using EditGroup = int (*)(void*,int,size_t,wchar_t*,size_t);
 using Detect = int (*)(void*);
 using Click = int (*)(void*,size_t,int,bool);
+using Setting = int (*)(void*,int,int);
 using States = void (*)(void*,bool,const size_t*,BYTE*,size_t);
 using Launch = int (*)(void*,size_t,bool,int,wchar_t*,size_t);
 using Service = int (*)(void*,int,wchar_t*);
@@ -47,6 +48,11 @@ struct Panel {
     wchar_t original[257];
     Detect detect;
     Click click;
+    Setting setting;
+    int hoverMode;
+    UINT waiting;
+    DWORD entered, outside;
+    bool preview;
     States states;
     Launch launch;
     int pending, pressed;
@@ -276,7 +282,13 @@ static void cancelClick(Panel& p) {
     KillTimer(p.win,6);
     p.pending=0;
 }
+static void stopHover(Panel& p) {
+    KillTimer(p.win,9);
+    p.waiting=p.outside=0;
+    p.preview=false;
+}
 static void hideTray(Panel& p) {
+    stopHover(p);
     KillTimer(p.win,8);
     cancelClick(p);
     if (GetCapture()==p.win) ReleaseCapture();
@@ -558,6 +570,7 @@ static void draw(const DRAWITEMSTRUCT& d) {
 static void restoreTray(bool retry=false) {
     auto& p=*current;
     if (!p.tray.enabled) return;
+    if (p.waiting) stopHover(p);
     KillTimer(p.win,1);
     if (!retry) p.tray.retries=0;
     bool mainReady=p.tray.sync(p.win);
@@ -658,6 +671,12 @@ static void choose(bool options) {
         }
         if (p.tray.enabled) {
             AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+            const wchar_t* delays[]={tr(L"Группы только по щелчку",L"Click to open groups"),
+                tr(L"Наведение: 250 мс",L"Hover: 250 ms"),tr(L"Наведение: 500 мс",L"Hover: 500 ms"),
+                tr(L"Наведение: 900 мс",L"Hover: 900 ms")};
+            for (int i=0;i<4;++i) AppendMenuW(m,MF_STRING|(p.hoverMode==i ? MF_CHECKED : 0),11+i,delays[i]);
+            AppendMenuW(m,MF_STRING,15,tr(L"ⓘ О наведении",L"ⓘ About hover"));
+            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             AppendMenuW(m,MF_STRING|(p.checking ? MF_GRAYED : 0),6,p.checking ?
                 tr(L"Проверка обновлений…",L"Checking for updates…") : tr(L"Проверить обновления",L"Check for updates"));
             if (!p.demo) {
@@ -678,6 +697,18 @@ static void choose(bool options) {
     if (options) DestroyMenu(m);
     if (!n) return;
     if (options) {
+        if (n>=11 && n<=14) {
+            int mode=p.setting(p.model,0,n-11);
+            if (mode<0) notice(tr(L"Не удалось сохранить задержку. Проверьте права на папку настроек.",
+                L"Cannot save the delay. Check access to the settings folder."),MB_ICONWARNING);
+            else p.hoverMode=mode;
+            return;
+        }
+        if (n==15) {
+            notice(tr(L"Задержите указатель на кнопке группы. Сетка закроется, когда вы отведёте указатель. Щелчок открывает группу сразу.",
+                L"Rest the pointer on a group button. Move away to close the grid. Click to open immediately."));
+            return;
+        }
         if (n==6) {checkUpdates(true);return;}
         if (n==10) {
             notice(p.demo ? tr(L"В демо доступна только ручная проверка. Установка заменит EXE и перезапустит демо.",
@@ -788,7 +819,7 @@ static void groupMenu(int id) {
     DestroyMenu(menu);
     if (action) editGroup(action,id);
 }
-static void openTray(UINT index,bool list=false);
+static void openTray(UINT index,bool list=false,bool preview=false);
 static bool appButton(int id) {
     auto& p=*current;
     return !p.demo && id>=First && id<First+p.used &&
@@ -1013,7 +1044,7 @@ static bool dragMessage(const MSG& m) {
     return true;
 }
 static bool prepare(Panel& p);
-static void openTray(UINT index,bool list) {
+static void openTray(UINT index,bool list,bool preview) {
     auto& p=*current;
     if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
     hideTray(p);
@@ -1026,10 +1057,37 @@ static void openTray(UINT index,bool list) {
     p.tray.recent=false;
     refresh(4,index);
     if (p.flyout) startMotion(p);
-    ShowWindow(p.win,SW_SHOW);
+    p.preview=preview;
+    if (preview && !SetTimer(p.win,9,60,nullptr)) {hideTray(p);return;}
+    ShowWindow(p.win,preview ? SW_SHOWNOACTIVATE : SW_SHOW);
     if (!p.demo) SetTimer(p.win,8,2000,nullptr);
+    if (preview) return;
     SetForegroundWindow(p.win);
     SetFocus(p.flyout && p.used ? p.win : child(Mode));
+}
+static void hoverTick(Panel& p) {
+    if (!p.waiting && !p.preview) return;
+    if (p.menu || p.busy || p.editing || p.pressed || p.drag || p.pending || p.sending) {
+        if (p.waiting) stopHover(p);
+        return;
+    }
+    NOTIFYICONIDENTIFIER key{};
+    key.cbSize=sizeof(key);
+    key.hWnd=p.win;
+    key.uID=1+(p.waiting ? p.waiting : p.tray.opened);
+    RECT box{};
+    POINT pt{};
+    bool cursor=GetCursorPos(&pt)!=FALSE;
+    bool over=cursor && Shell_NotifyIconGetRect(&key,&box)==S_OK && PtInRect(&box,pt);
+    DWORD now=GetTickCount();
+    if (p.waiting) {
+        static constexpr DWORD delays[]={0,250,500,900};
+        if (!over || IsWindowVisible(p.win) || (GetAsyncKeyState(VK_LBUTTON)&0x8000) ||
+            (GetAsyncKeyState(VK_RBUTTON)&0x8000)) stopHover(p);
+        else if (now-p.entered>=delays[p.hoverMode]) openTray(p.waiting,true,true);
+    } else if (over || (cursor && GetWindowRect(p.win,&box) && PtInRect(&box,pt))) p.outside=0;
+    else if (!p.outside) p.outside=now;
+    else if (now-p.outside>=400) hideTray(p);
 }
 static void trayEvent(WPARAM wp,LPARAM lp) {
     auto& p=*current;
@@ -1039,7 +1097,16 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
     if (!id || id>tray.count+1 || !tray.registered[id-1]) return;
     UINT index=id-1, event=LOWORD(lp);
     bool modern=tray.version4[index];
+    if (event==WM_MOUSEMOVE || event==NIN_POPUPOPEN) {
+        if (index && p.hoverMode>0 && p.waiting!=index && !IsWindowVisible(p.win) &&
+            !(tray.recent && GetTickCount()-tray.dismissed<500) && SetTimer(p.win,9,60,nullptr)) {
+            p.waiting=index;
+            p.entered=GetTickCount();
+        }
+        return;
+    }
     if (modern ? (event==NIN_SELECT || event==NIN_KEYSELECT) : event==WM_LBUTTONUP) {
+        if (p.waiting) stopHover(p);
         // Щелчок в трее может деактивировать панель ещё до сообщения оболочки.
         if (tray.opened==index && (IsWindowVisible(p.win) ||
             (tray.recent && GetTickCount()-tray.dismissed<300))) {
@@ -1047,6 +1114,8 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
             hideTray(p);
         } else openTray(index,true);
     } else if (modern ? event==WM_CONTEXTMENU : event==WM_RBUTTONUP) {
+        if (p.preview) hideTray(p);
+        else stopHover(p);
         HMENU m=CreatePopupMenu();
         if (!m) return;
         AppendMenuW(m,MF_STRING,1,index ? tr(L"Открыть группу",L"Open group") : tr(L"Открыть панель",L"Open panel"));
@@ -1093,6 +1162,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==9) {hoverTick(p);return 0;}
         if (msg==WM_TIMER && wp==8) {
             if (IsWindowVisible(w) && !p.busy && !p.menu && !p.editing && !p.pending &&
                 !p.pressed && !p.drag && !p.sending) updateApps(p);
@@ -1126,6 +1196,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         if (p.tray.enabled) { hideTray(p); return 0; }
         break;
     case WM_ACTIVATE:
+        if (LOWORD(wp)!=WA_INACTIVE && p.preview) stopHover(p);
         if (LOWORD(wp)==WA_INACTIVE && !p.menu && !p.busy && IsWindowVisible(w)) {
             if (p.editing) endEdit(false);
             if (p.tray.enabled) {
@@ -1243,6 +1314,7 @@ static bool run(Panel& p) {
         if (p.tray.retry()) SetTimer(p.win,1,1000,nullptr);
         if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;
         p.updateMode=p.service(p.updates,0,p.release);
+        p.hoverMode=p.setting(p.model,0,-1);
         wchar_t restart[2]{};
         bool restarted=GetEnvironmentVariableW(L"TRAY_COMMANDER_RESTART",restart,2)==1 && restart[0]==L'1';
         if (restarted) {
@@ -1352,7 +1424,7 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,Click click,States states,Launch launch,int mode,const wchar_t* version,bool demo,bool tray) {
+extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,Click click,Setting setting,States states,Launch launch,int mode,const wchar_t* version,bool demo,bool tray) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
@@ -1372,6 +1444,7 @@ extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Up
     p.group=group;
     p.detect=detect; p.click=click; p.mode=mode;
     p.states=states;p.launch=launch;
+    p.setting=setting;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
     bool ok=run(p);
     if (IsWindow(p.win)) DestroyWindow(p.win);

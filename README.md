@@ -10,6 +10,8 @@ An experimental Windows x64 notification area panel by **AgitAngst**. Organize a
 
 ## Try it
 
+In `--tray`, open **•••** to enable group hover (250, 500 or 900 ms). Click-only is the default.
+
 Download `tray-commander.exe` from [Releases](https://github.com/AgitAngst/TrayCommander/releases) or build it below. Run from PowerShell:
 
 ```powershell

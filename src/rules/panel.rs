@@ -2,6 +2,7 @@ use super::*;
 mod groups;
 mod launch;
 mod order;
+mod settings;
 
 const DEMO: &str = "tray-commander:1
 select\tbase
@@ -203,6 +204,7 @@ unsafe extern "C" {
         group: extern "C" fn(*mut c_void, i32, usize, *mut u16, usize) -> i32,
         detect: extern "C" fn(*mut c_void) -> i32,
         click: extern "C" fn(*mut c_void, usize, i32, bool) -> i32,
+        setting: extern "C" fn(*mut c_void, i32, i32) -> i32,
         states: extern "C" fn(*mut c_void, bool, *const usize, *mut u8, usize),
         launch: extern "C" fn(*mut c_void, usize, bool, i32, *mut u16, usize) -> i32,
         mode: i32,
@@ -432,6 +434,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
                 groups::edit,
                 detect,
                 click,
+                settings::setting,
                 launch::states,
                 launch::run,
                 mode,

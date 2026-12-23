@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0
+
+- Open group grids on hover after 250, 500 or 900 ms. Click-only remains the default. Choose a delay or read the explanation in the main tray panel's options.
+- Cancel early departures, keep keyboard focus in the active app and allow 400 ms to move into the grid. Click access remains available when Windows cannot locate the icon.
+- Save the delay alongside the rules, separately for portable copies. Demo changes last only for the session.
+
 ## 1.7.0
 
 - Keep closed applications in their saved slots in the panel and numbered groups. Show grayscale EXE icons and a localized closed-state label. Restore color when the process starts, including external launches.
