@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Added drag-and-drop between visible application tiles and onto group headers, with a drop highlight and Escape to cancel. Alt+Up/Down reorders neighboring tiles on the current page. Reordering is disabled while searching.
+- Save the active profile's new order and placement to the original local or portable TSV while retaining path spelling, closed-app policies, line endings and other profiles. Reject a changed settings snapshot and report write failures. Demo edits stay in memory.
+- Refresh group shortcuts after moves and cover reordering, profile isolation, external edits and portable keyboard/mouse input with tests.
+
 ## 0.6.0
 
 - Added `--tray`, `--portable --tray` and `--tray --demo`. The resident window starts hidden, with one main notification icon and numbered shortcuts for the first 16 top-level groups in panel order.

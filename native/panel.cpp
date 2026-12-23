@@ -6,6 +6,7 @@
 
 using Emit = void (*)(int, size_t, const wchar_t*);
 using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
+using Reorder = int (*)(void*,size_t,size_t);
 enum { Mode=1, Options, Search, Profile, Prev, Next, First=10, Slots=36 };
 struct Colors { COLORREF bg, face, card, raised, text, weak, accent, edge; };
 constexpr Colors dark = {0x110f0f,0x181616,0x1f1c1c,0x292525,0xeeecec,0xa8a0a0,0xf89e6c,0x443d3d};
@@ -20,6 +21,8 @@ struct Panel {
     Colors colors;
     void* model;
     Update update;
+    Reorder reorder;
+    int drag, drop;
     const wchar_t* version;
     bool demo, en, folders, busy, menu, searching;
     int dpi, theme, page, lines, column, used, hover;
@@ -82,6 +85,7 @@ static void emit(int kind,size_t index,const wchar_t* text) {
 static void refresh(int action=0,size_t index=0) {
     auto& p=*current;
     if (p.busy) return;
+    if (p.drag) ReleaseCapture();
     p.busy=true;
     if (action==1 || action==2 || action==4) {
         SetWindowTextW(p.edit,L"");
@@ -171,7 +175,7 @@ static void draw(const DRAWITEMSTRUCT& d) {
     auto& p=*current;
     auto c=p.colors;
     bool slot=d.CtlID>=First, app=slot && p.slots[d.CtlID-First].kind==3;
-    bool focus=GetFocus()==d.hwndItem;
+    bool focus=GetFocus()==d.hwndItem || static_cast<int>(d.CtlID)==p.drop;
     auto dc=d.hDC;
     RECT r=d.rcItem;
     fill(dc,r,slot ? c.bg : c.face);
@@ -256,6 +260,67 @@ static void command(int id) {
         }
     }
 }
+static bool tile(int id) {
+    auto& p=*current;
+    return id>=First && id<First+p.used && p.slots[id-First].kind==3;
+}
+static void moveTile(int from,int to) {
+    auto& p=*current;
+    if (p.busy || p.searching || !tile(from) || to<First || to>=First+p.used || from==to) return;
+    p.busy=true;
+    int result=p.reorder(p.model,p.slots[from-First].index,p.slots[to-First].index);
+    p.busy=false;
+    if (result<0) {
+        p.menu=true;
+        MessageBoxW(p.win,result==-2 ?
+            tr(L"Правила изменились. Перезапустите программу, чтобы загрузить их.",
+               L"Rules changed. Restart the program to reload them.") :
+            tr(L"Не удалось сохранить порядок. Проверьте доступ к файлу правил.",
+               L"Could not save the order. Check access to the rules file."),
+            L"Tray Commander",MB_OK|MB_ICONWARNING);
+        p.menu=false;
+    } else if (result) {
+        refresh();
+        if (tile(to)) SetFocus(child(to));
+        restoreTray();
+    }
+}
+static bool dragMessage(const MSG& m) {
+    auto& p=*current;
+    if (!p.drag) {
+        if (m.message!=WM_LBUTTONDOWN || p.searching || p.busy || GetParent(m.hwnd)!=p.win) return false;
+        int id=GetDlgCtrlID(m.hwnd);
+        if (!tile(id)) return false;
+        SetFocus(m.hwnd);
+        SetCapture(p.win);
+        if (GetCapture()!=p.win) return false;
+        p.drag=id;
+        return true;
+    }
+    if (m.message==WM_KEYDOWN || m.message==WM_SYSKEYDOWN || m.message==WM_RBUTTONDOWN) {
+        ReleaseCapture();
+        return true;
+    }
+    if (m.message!=WM_MOUSEMOVE && m.message!=WM_LBUTTONUP) return false;
+    POINT pt{static_cast<short>(LOWORD(m.lParam)),static_cast<short>(HIWORD(m.lParam))};
+    HWND h=ChildWindowFromPointEx(p.win,pt,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED);
+    int id=h && h!=p.win ? GetDlgCtrlID(h) : 0;
+    if (id<First || id>=First+p.used) id=0;
+    if (m.message==WM_LBUTTONUP) {
+        int from=p.drag;
+        ReleaseCapture();
+        if (id==from) command(id);
+        else if (id) moveTile(from,id);
+    } else {
+        if (p.drop!=id) {
+            if (p.drop) InvalidateRect(child(p.drop),nullptr,FALSE);
+            p.drop=id;
+            if (id) InvalidateRect(child(id),nullptr,FALSE);
+        }
+        SetCursor(LoadCursorW(nullptr,id ? IDC_HAND : IDC_NO));
+    }
+    return true;
+}
 static void openTray(UINT index) {
     auto& p=*current;
     p.page=0;
@@ -307,6 +372,10 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case WM_CAPTURECHANGED:
+        if (p.drop) InvalidateRect(child(p.drop),nullptr,FALSE);
+        p.drag=p.drop=0;
+        return 0;
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
@@ -422,6 +491,14 @@ static bool run(Panel& p) {
     MSG m{};
     int result;
     while ((result=GetMessageW(&m,nullptr,0,0))>0) {
+        if (dragMessage(m)) continue;
+        if (m.message==WM_SYSKEYDOWN && (m.lParam&(1L<<29)) &&
+                (m.wParam==VK_UP || m.wParam==VK_DOWN)) {
+            int id=GetDlgCtrlID(GetFocus());
+            int target=id+(m.wParam==VK_UP ? -1 : 1);
+            if (tile(id) && tile(target)) moveTile(id,target);
+            continue;
+        }
         if (m.message==WM_MOUSEMOVE || m.message==WM_MOUSELEAVE || m.message==WM_KEYDOWN) {
             int id=m.message==WM_MOUSEMOVE && m.hwnd!=p.win ? GetDlgCtrlID(m.hwnd) : 0;
             if (m.message==WM_MOUSELEAVE && GetDlgCtrlID(m.hwnd)!=p.hover) continue;
@@ -476,7 +553,7 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,Update update,const wchar_t* version,bool demo,bool tray) {
+extern "C" int show_panel(void* ctx,Update update,Reorder reorder,const wchar_t* version,bool demo,bool tray) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
@@ -491,6 +568,7 @@ extern "C" int show_panel(void* ctx,Update update,const wchar_t* version,bool de
     p.tray.enabled=tray;
     current=&p;
     p.model=ctx; p.update=update; p.version=version; p.demo=demo;
+    p.reorder=reorder;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
     bool ok=run(p);
     if (IsWindow(p.win)) DestroyWindow(p.win);

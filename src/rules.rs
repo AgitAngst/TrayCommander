@@ -11,7 +11,7 @@ const MAX: u64 = 1024 * 1024;
 const DEFAULT: &str = "tray-commander:1\nselect\tauto\nprofile\tbase\t-\n";
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Place {
     Pin,
     Panel,

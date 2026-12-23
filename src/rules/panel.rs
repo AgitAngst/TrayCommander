@@ -1,4 +1,5 @@
 use super::*;
+mod order;
 
 const DEMO: &str = "tray-commander:1
 select\tbase
@@ -106,6 +107,8 @@ fn app_name(rule: &Rule) -> &str {
 }
 
 struct Panel {
+    source: String,
+    file: Option<PathBuf>,
     config: Config,
     selected: usize,
     roots: Vec<String>,
@@ -162,6 +165,7 @@ unsafe extern "C" {
     fn show_panel(
         ctx: *mut c_void,
         update: Update,
+        reorder: extern "C" fn(*mut c_void, usize, usize) -> i32,
         version: *const u16,
         demo: bool,
         tray: bool,
@@ -253,11 +257,16 @@ extern "C" fn update(
 }
 
 pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
-    let config = if demo {
-        parse(DEMO)?
+    let file = if demo {
+        None
     } else {
-        parse(&read(&location(portable)?, true)?)?
+        Some(location(portable)?)
     };
+    let source = match &file {
+        Some(path) => read(path, true)?,
+        None => DEMO.to_owned(),
+    };
+    let config = parse(&source)?;
     let mut list = Processes::default();
     // SAFETY: указатель доступен только при синхронном перечислении.
     if config.manual.is_none()
@@ -268,6 +277,8 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
     let selected = config.select(&list);
     drop(list);
     let mut panel = Panel {
+        file,
+        source,
         roots: roots(&config.profiles[selected]),
         config,
         selected,
@@ -281,6 +292,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         show_panel(
             std::ptr::from_mut(&mut panel).cast(),
             update,
+            order::reorder,
             version.as_ptr(),
             demo,
             tray,
@@ -296,6 +308,8 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
 fn tray_targets() {
     let config = parse(DEMO).unwrap();
     let mut panel = Panel {
+        file: None,
+        source: DEMO.to_owned(),
         roots: roots(&config.profiles[0]),
         config,
         selected: 0,
