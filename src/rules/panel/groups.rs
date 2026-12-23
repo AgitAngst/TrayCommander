@@ -230,6 +230,7 @@ mod tests {
             view: View::default(),
             rows: vec![],
             click: None,
+            approved: BTreeSet::new(),
             demo: true,
         }
     }

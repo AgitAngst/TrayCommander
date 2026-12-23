@@ -1,5 +1,6 @@
 use super::*;
 mod groups;
+mod launch;
 mod order;
 
 const DEMO: &str = "tray-commander:1
@@ -126,6 +127,7 @@ struct Panel {
     view: View,
     rows: Vec<Item>,
     click: Option<std::thread::JoinHandle<Option<bool>>>,
+    approved: BTreeSet<(usize, String)>,
     demo: bool,
 }
 
@@ -150,6 +152,18 @@ fn roots(profile: &Profile) -> Vec<String> {
 }
 
 impl Panel {
+    fn app(&self, index: usize, flyout: bool) -> Option<&Rule> {
+        let n = if flyout {
+            index
+        } else if let Item::App(n) = self.rows.get(index)? {
+            *n
+        } else {
+            return None;
+        };
+        let rule = self.config.profiles[self.selected].rules.get(n)?;
+        matches!(rule.place, Place::Panel | Place::Group(_)).then_some(rule)
+    }
+
     fn open_button(&mut self, index: usize) {
         self.view.path.clear();
         if index > 0
@@ -189,6 +203,8 @@ unsafe extern "C" {
         group: extern "C" fn(*mut c_void, i32, usize, *mut u16, usize) -> i32,
         detect: extern "C" fn(*mut c_void) -> i32,
         click: extern "C" fn(*mut c_void, usize, i32, bool) -> i32,
+        states: extern "C" fn(*mut c_void, bool, *const usize, *mut u8, usize),
+        launch: extern "C" fn(*mut c_void, usize, bool, i32, *mut u16, usize) -> i32,
         mode: i32,
         version: *const u16,
         demo: bool,
@@ -296,7 +312,7 @@ extern "C" fn update(
                     wide(&format!("{arrow}   {name}    {count}")).as_ptr(),
                 );
             }
-            Item::App(n) => emit(3, i, wide(app_name(&profile.rules[*n])).as_ptr()),
+            Item::App(n) => emit(3, i, wide(&profile.rules[*n].app).as_ptr()),
         }
     }
 }
@@ -326,14 +342,7 @@ extern "C" fn click(ctx: *mut c_void, index: usize, action: i32, flyout: bool) -
     if panel.demo || panel.click.is_some() || !(1..=3).contains(&action) {
         return -1;
     }
-    let n = if flyout {
-        index
-    } else if let Some(Item::App(n)) = panel.rows.get(index) {
-        *n
-    } else {
-        return -1;
-    };
-    let Some(rule) = panel.config.profiles[panel.selected].rules.get(n) else {
+    let Some(rule) = panel.app(index, flyout) else {
         return -1;
     };
     let path = rule.app.clone();
@@ -404,6 +413,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         view: View::default(),
         rows: vec![],
         click: None,
+        approved: BTreeSet::new(),
         demo,
     };
     let version = wide(env!("CARGO_PKG_VERSION"));
@@ -422,6 +432,8 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
                 groups::edit,
                 detect,
                 click,
+                launch::states,
+                launch::run,
                 mode,
                 version.as_ptr(),
                 demo,
@@ -465,6 +477,7 @@ fn tray_targets() {
         view: View::default(),
         rows: vec![],
         click: None,
+        approved: BTreeSet::new(),
         demo: true,
     };
     assert_eq!(panel.roots, ["Связь", "Устройства", "Утилиты"]);

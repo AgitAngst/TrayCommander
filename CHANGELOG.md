@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0
+
+- Keep closed applications in their saved slots in the panel and numbered groups. Show grayscale EXE icons and a localized closed-state label. Restore color when the process starts, including external launches.
+- Check visible applications when opening a view and every two seconds while it is open. Keep drag-and-drop, search and keyboard access available for closed apps.
+- Click a gray tile or press Enter to launch its local executable without arguments. Show the full path with No selected by default. Ask each time for `remember`; for `launch`, keep approval for the path and profile until exit.
+- Recheck processes and the rules file before launching. Refuse incomplete process information, missing or redirected paths, changed rules and demo launches. Keep tray actions for running applications.
+- Added a desktop test with a temporary executable, pixel checks, cancellation, duplicate prevention, missing file handling, saved order and both confirmation modes.
+
 ## 1.6.0
 
 - Restore Tray Commander's main and group buttons when Windows reports an automatic resume or a recreated taskbar.

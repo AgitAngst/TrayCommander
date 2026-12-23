@@ -2,7 +2,9 @@
 
 An experimental Windows x64 notification area panel by **AgitAngst**. Organize application rules into groups, open a group from its own tray button, and switch profiles when a program starts or exits.
 
-**Windows 10 classic tray:** click, double-click or right-click a configured tile in the panel or a numbered group. Tray Commander asks Windows to activate the matching tray button or open its menu. This requires one identifiable icon per executable. The original stays available. Apps are never launched. Demo tiles and ambiguous matches do not forward actions.
+**Closed apps:** the tile stays in its saved position and turns gray. Click it or press Enter to launch the local EXE. Check the full path before confirming. `remember` asks each time; `launch` remembers approval for this path in the current profile until Tray Commander exits. No automatic launches. Only import rules you trust.
+
+**Windows 10 classic tray:** click, double-click or right-click a running app in the panel or a numbered group. Tray Commander asks Windows to activate the matching tray button or open its menu. This requires one identifiable icon per executable. The original stays available. Demo tiles and ambiguous matches do not forward actions.
 
 **Windows 11 XAML tray (experimental):** for a visible, unobstructed icon, a click requests the default action and a right-click requests the menu through UI Automation. Double-clicks and icons behind the closed arrow are unsupported. Tested with a simulated provider on Windows 10. Actual Windows 11 tray behavior is unverified.
 

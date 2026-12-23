@@ -116,6 +116,7 @@ mod tests {
             source,
             file: None,
             click: None,
+            approved: BTreeSet::new(),
             demo: true,
         }
     }

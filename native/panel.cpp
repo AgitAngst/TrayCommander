@@ -16,6 +16,8 @@ using Reorder = int (*)(void*,size_t,size_t,int);
 using EditGroup = int (*)(void*,int,size_t,wchar_t*,size_t);
 using Detect = int (*)(void*);
 using Click = int (*)(void*,size_t,int,bool);
+using States = void (*)(void*,bool,const size_t*,BYTE*,size_t);
+using Launch = int (*)(void*,size_t,bool,int,wchar_t*,size_t);
 using Service = int (*)(void*,int,wchar_t*);
 constexpr int automatic=1000000;
 constexpr int columns=5, capacity=columns*6;
@@ -45,6 +47,8 @@ struct Panel {
     wchar_t original[257];
     Detect detect;
     Click click;
+    States states;
+    Launch launch;
     int pending, pressed;
     POINT origin, first;
     DWORD firstTime;
@@ -57,7 +61,10 @@ struct Panel {
     Slot slots[Slots];
     bool flyout;
     RECT normal;
-    HICON icons[capacity];
+    HICON icons[Slots];
+    BYTE closed[Slots];
+    size_t nameLength[Slots];
+    wchar_t labels[Slots][320];
     HWND tips;
     POINT destination;
     DWORD started;
@@ -81,6 +88,45 @@ static void theme() {
 static void place(HWND h,int x,int y,int w,int height) {
     MoveWindow(h,px(x),px(y),px(x+w)-px(x),px(y+height)-px(y),FALSE);
 }
+static void appIcon(Panel& p,int row,const wchar_t* path) {
+    auto name=wcsrchr(path,L'\\')+1;
+    wcsncpy_s(p.labels[row],name,_TRUNCATE);
+    p.nameLength[row]=wcslen(p.labels[row]);
+    p.closed[row]=0;
+    SetWindowTextW(child(First+row),name);
+    if (!p.demo) {
+        wchar_t drive[]={path[0],L':',L'\\',0};
+        if (GetDriveTypeW(drive)==DRIVE_FIXED)
+            ExtractIconExW(path,0,nullptr,&p.icons[row],1);
+    }
+}
+static void updateApps(Panel& p) {
+    if (p.demo || !p.used) return;
+    size_t indices[Slots]{};
+    BYTE states[Slots]{};
+    for (int i=0;i<p.used;++i)
+        indices[i]=p.slots[i].kind==(p.flyout ? 7 : 3) ? p.slots[i].index : SIZE_MAX;
+    p.states(p.model,p.flyout,indices,states,p.used);
+    for (int i=0;i<p.used;++i) {
+        if (indices[i]==SIZE_MAX || states[i]==p.closed[i]) continue;
+        p.closed[i]=states[i];
+        HWND h=child(First+i);
+        p.labels[i][p.nameLength[i]]=0;
+        if (states[i]) wcsncat_s(p.labels[i],tr(L" · Закрыто — запустить",L" · Closed — launch"),_TRUNCATE);
+        SetWindowTextW(h,p.labels[i]);
+        if (p.flyout && p.tips) {
+            TOOLINFOW ti{};
+            ti.cbSize=sizeof(ti);
+            ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
+            ti.hwnd=p.win;
+            ti.uId=reinterpret_cast<UINT_PTR>(h);
+            ti.lpszText=p.labels[i];
+            SendMessageW(p.tips,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&ti));
+        }
+        InvalidateRect(h,nullptr,FALSE);
+        InvalidateRect(p.win,nullptr,FALSE);
+    }
+}
 static void emit(int kind,size_t index,const wchar_t* text) {
     auto& p=*current;
     if (kind==7) {
@@ -89,21 +135,15 @@ static void emit(int kind,size_t index,const wchar_t* text) {
         HWND h=child(First+row);
         p.slots[row]={index,7,0};
         place(h,6+(row%columns)*40,6+(row/columns)*40,36,36);
-        auto name=wcsrchr(text,L'\\')+1;
-        SetWindowTextW(h,name);
+        appIcon(p,row,text);
         if (p.tips) {
             TOOLINFOW ti{};
             ti.cbSize=sizeof(ti);
             ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
             ti.hwnd=p.win;
             ti.uId=reinterpret_cast<UINT_PTR>(h);
-            ti.lpszText=const_cast<wchar_t*>(name);
+            ti.lpszText=p.labels[row];
             SendMessageW(p.tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&ti));
-        }
-        if (!p.demo) {
-            wchar_t drive[]={text[0],L':',L'\\',0};
-            if (GetDriveTypeW(drive)==DRIVE_FIXED)
-                ExtractIconExW(text,0,nullptr,&p.icons[row],1);
         }
         EnableWindow(h,TRUE);
         ShowWindow(h,SW_SHOWNA);
@@ -143,7 +183,8 @@ static void emit(int kind,size_t index,const wchar_t* text) {
     HWND h=child(First+p.used);
     p.slots[p.used++]={index,kind,p.section};
     place(h,12+(app ? col*54 : 0),(p.searching ? 88 : 60)+line%6*40,app ? 50 : 320,36);
-    SetWindowTextW(h,text);
+    if (app) appIcon(p,p.used-1,text);
+    else SetWindowTextW(h,text);
     EnableWindow(h,kind!=4);
     ShowWindow(h,SW_SHOWNA);
 }
@@ -194,6 +235,7 @@ static void listGroup(Panel& p) {
     p.lines=p.used=p.hover=0;
     for (int i=1;i<First+Slots;++i) ShowWindow(child(i),SW_HIDE);
     p.update(p.model,6,p.tray.opened,L"",0,p.en,emit);
+    updateApps(p);
     int rows=max(1,(min(capacity,p.lines)+columns-1)/columns);
     int bottom=8+rows*40;
     if (!p.used) {
@@ -235,6 +277,7 @@ static void cancelClick(Panel& p) {
     p.pending=0;
 }
 static void hideTray(Panel& p) {
+    KillTimer(p.win,8);
     cancelClick(p);
     if (GetCapture()==p.win) ReleaseCapture();
     // WM_SHOWWINDOW приходит до скрытия. Дождаться возврата из ShowWindow,
@@ -245,12 +288,12 @@ static void hideTray(Panel& p) {
         ShowWindow(p.win,SW_HIDE);
         p.busy=busy;
     }
+    clearIcons(p);
     if (!p.flyout) return;
     KillTimer(p.win,3);
     p.animating=false;
     p.flyout=false;
     p.page=0;
-    clearIcons(p);
     auto style=GetWindowLongPtrW(p.win,GWL_EXSTYLE);
     if (style&WS_EX_LAYERED) SetWindowLongPtrW(p.win,GWL_EXSTYLE,style&~static_cast<LONG_PTR>(WS_EX_LAYERED));
     SetWindowRgn(p.win,nullptr,FALSE);
@@ -291,12 +334,14 @@ static void refresh(int action=0,size_t index=0,bool paging=false) {
     int len=GetWindowTextW(p.edit,p.query,257);
     if (p.profiles) DestroyMenu(p.profiles);
     p.profiles=CreatePopupMenu();
+    clearIcons(p);
     p.lines=p.column=p.used=p.section=0;
     p.hover=0;
     p.status[0]=0;
     SetWindowTextW(child(Mode),p.folders ? tr(L"Секции",L"Sections") : tr(L"Папки",L"Folders"));
     p.tray.count=0;
     p.update(p.model,action,index,p.query,len,p.en,emit);
+    updateApps(p);
     if (p.mode>=0) {
         AppendMenuW(p.profiles,MF_SEPARATOR,0,nullptr);
         AppendMenuW(p.profiles,MF_STRING|(p.mode==1 ? MF_CHECKED : 0),automatic,
@@ -400,7 +445,7 @@ static void paint(HDC dc) {
     }
     text(dc,rect(12,326,320,22),p.drag ? hint : *name ? name : *p.status ? p.status :
         (p.demo ? tr(L"Демо · вымышленные приложения",L"Demo · fictional apps") :
-        tr(L"Предпросмотр · без запуска",L"Preview · no app launches")),p.small,c.weak);
+        tr(L"Серый значок — запустить приложение",L"Click a gray icon to launch the app")),p.small,c.weak);
     wchar_t info[64];
     if (p.lines>6) swprintf_s(info,L"%d / %d",p.page+1,(p.lines+5)/6);
     else wcscpy_s(info,tr(L"Ввод для поиска",L"Type to search"));
@@ -417,6 +462,38 @@ static const wchar_t* symbol(const wchar_t* name) {
     };
     for (auto& item:examples) if (!wcscmp(name,item.name)) return item.glyph;
     return nullptr;
+}
+// Преобразуем только пиксели значка, оставляя фон и рамку фокуса в цвете темы.
+static void drawAppIcon(HDC dc,int x,int y,HICON icon,bool closed,COLORREF bg) {
+    int size=px(16);
+    if (!closed) {DrawIconEx(dc,x,y,icon,size,size,0,nullptr,DI_NORMAL);return;}
+    BITMAPINFO info{};
+    auto& h=info.bmiHeader;
+    h.biSize=sizeof(h);h.biWidth=size;h.biHeight=-size;
+    h.biPlanes=1;h.biBitCount=32;h.biCompression=BI_RGB;
+    void* bits=nullptr;
+    HDC mem=CreateCompatibleDC(dc);
+    HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    if (mem && bitmap && bits) {
+        auto old=SelectObject(mem,bitmap);
+        RECT area{0,0,size,size};
+        fill(mem,area,bg);
+        DrawIconEx(mem,0,0,icon,size,size,0,nullptr,DI_NORMAL);
+        GdiFlush();
+        auto pixels=static_cast<DWORD*>(bits);
+        DWORD base=RGB(GetBValue(bg),GetGValue(bg),GetRValue(bg));
+        for (int i=0;i<size*size;++i) {
+            DWORD color=pixels[i]&0xffffff;
+            if (color==base) continue;
+            int gray=(54*GetBValue(color)+183*GetGValue(color)+19*GetRValue(color))/256;
+            gray=48+gray*5/8;
+            pixels[i]=RGB(gray,gray,gray);
+        }
+        BitBlt(dc,x,y,size,size,mem,0,0,SRCCOPY);
+        SelectObject(mem,old);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (mem) DeleteDC(mem);
 }
 static void draw(const DRAWITEMSTRUCT& d) {
     auto& p=*current;
@@ -446,18 +523,19 @@ static void draw(const DRAWITEMSTRUCT& d) {
     }
     wchar_t title[1024];
     GetWindowTextW(d.hwndItem,title,1024);
+    bool closed=slot && (app || p.flyout) && p.closed[d.CtlID-First];
+    if ((app || (slot && p.flyout)) && p.icons[d.CtlID-First]) {
+        drawAppIcon(dc,(r.right-px(16))/2,(r.bottom-px(16))/2,p.icons[d.CtlID-First],closed,bg);
+        return;
+    }
     if (p.flyout && slot && d.CtlID<First+capacity && p.slots[d.CtlID-First].kind==7) {
-        auto icon=p.icons[d.CtlID-First];
-        if (icon) DrawIconEx(dc,px(10),px(10),icon,px(16),px(16),0,nullptr,DI_NORMAL);
-        else {
-            auto glyph=p.demo ? symbol(title) : nullptr;
-            wchar_t initial[]={title[0],0};
-            CharUpperBuffW(initial,1);
-            auto face=glyph ? CreateFontW(-px(18),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,
-                0,0,CLEARTYPE_QUALITY,0,L"Segoe MDL2 Assets") : nullptr;
-            text(dc,r,glyph ? glyph : initial,face ? face : p.bold,c.accent,DT_CENTER);
-            if (face) DeleteObject(face);
-        }
+        auto glyph=p.demo ? symbol(title) : nullptr;
+        wchar_t initial[]={title[0],0};
+        CharUpperBuffW(initial,1);
+        auto face=glyph ? CreateFontW(-px(18),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,
+            0,0,CLEARTYPE_QUALITY,0,L"Segoe MDL2 Assets") : nullptr;
+        text(dc,r,glyph ? glyph : initial,face ? face : p.bold,closed ? c.weak : c.accent,DT_CENTER);
+        if (face) DeleteObject(face);
         return;
     }
     if (app && p.demo) {
@@ -474,7 +552,7 @@ static void draw(const DRAWITEMSTRUCT& d) {
         CharUpperBuffW(title,1);
     }
     InflateRect(&r,-px(5),0);
-    auto fg=primary ? (c.bg==dark.bg ? RGB(6,20,46) : RGB(255,255,255)) : app ? c.accent : c.text;
+    auto fg=closed ? c.weak : primary ? (c.bg==dark.bg ? RGB(6,20,46) : RGB(255,255,255)) : app ? c.accent : c.text;
     text(dc,r,title,slot ? p.bold : p.font,fg,slot && !app ? DT_LEFT : DT_CENTER);
 }
 static void restoreTray(bool retry=false) {
@@ -716,10 +794,39 @@ static bool appButton(int id) {
     return !p.demo && id>=First && id<First+p.used &&
         p.slots[id-First].kind==(p.flyout ? 7 : 3);
 }
+static void launchApp(int id) {
+    auto& p=*current;
+    wchar_t path[1024]{},question[1280]{};
+    auto index=p.slots[id-First].index;
+    int result=p.launch(p.model,index,p.flyout,0,path,ARRAYSIZE(path));
+    if (result==0 || result==1) {
+        swprintf_s(question,L"%s\n\n%s\n\n%s",tr(L"Запустить приложение?",L"Launch this app?"),path,
+            result==1 ? tr(L"До выхода из Tray Commander повторно спрашивать не будем.",
+                           L"Tray Commander won't ask again for this app in this profile until you exit.") :
+                        tr(L"Запуск только один раз.",L"Launch once."));
+        p.menu=true;
+        int answer=MessageBoxW(p.win,question,L"Tray Commander",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION);
+        p.menu=false;
+        if (answer!=IDYES || !IsWindowVisible(p.win)) return;
+        result=1;
+    }
+    if (result>0) result=p.launch(p.model,index,p.flyout,result,path,ARRAYSIZE(path));
+    updateApps(p);
+    if (result<0) {
+        notice(result==-1 ? tr(L"Приложение уже работает или его состояние неизвестно.",L"The app is running or its status is unknown.") :
+            result==-2 ? tr(L"Проверьте путь к EXE на локальном диске.",L"Check the EXE path on the local drive.") :
+            result==-3 ? tr(L"Настройки изменились. Перезапустите Tray Commander.",L"Settings changed. Restart Tray Commander.") :
+                         tr(L"Не удалось запустить приложение.",L"Could not launch the app."),MB_ICONWARNING);
+    }
+}
 static void dispatchClick(int id,int action) {
     auto& p=*current;
     cancelClick(p);
     if (!appButton(id) || p.sending || p.busy || p.menu || p.editing || !IsWindowVisible(p.win)) return;
+    if (p.closed[id-First]) {
+        if (action!=3) launchApp(id);
+        return;
+    }
     if (SetTimer(p.win,7,50,nullptr) && p.click(p.model,p.slots[id-First].index,action,p.flyout)==0)
         p.sending=true;
     else {KillTimer(p.win,7);MessageBeep(MB_ICONWARNING);}
@@ -920,6 +1027,7 @@ static void openTray(UINT index,bool list) {
     refresh(4,index);
     if (p.flyout) startMotion(p);
     ShowWindow(p.win,SW_SHOW);
+    if (!p.demo) SetTimer(p.win,8,2000,nullptr);
     SetForegroundWindow(p.win);
     SetFocus(p.flyout && p.used ? p.win : child(Mode));
 }
@@ -985,6 +1093,11 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==8) {
+            if (IsWindowVisible(w) && !p.busy && !p.menu && !p.editing && !p.pending &&
+                !p.pressed && !p.drag && !p.sending) updateApps(p);
+            return 0;
+        }
         if (msg==WM_TIMER && wp==6) {
             if (p.pending && !p.drag && !p.pressed && GetTickCount()-p.firstTime>=GetDoubleClickTime())
                 dispatchClick(p.pending,1);
@@ -1144,6 +1257,7 @@ static bool run(Panel& p) {
         }
     } else {
         ShowWindow(p.win,SW_SHOW);
+        if (!p.demo) SetTimer(p.win,8,2000,nullptr);
         SetForegroundWindow(p.win);
         SetFocus(child(Mode));
     }
@@ -1238,7 +1352,7 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,Click click,int mode,const wchar_t* version,bool demo,bool tray) {
+extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,Click click,States states,Launch launch,int mode,const wchar_t* version,bool demo,bool tray) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
@@ -1257,6 +1371,7 @@ extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Up
     p.reorder=reorder;
     p.group=group;
     p.detect=detect; p.click=click; p.mode=mode;
+    p.states=states;p.launch=launch;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
     bool ok=run(p);
     if (IsWindow(p.win)) DestroyWindow(p.win);
