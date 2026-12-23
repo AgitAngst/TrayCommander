@@ -5,6 +5,7 @@ pub mod windows;
 use report::Report;
 use std::io::{Read, Write};
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ pub const AREAS: [&str; 2] = ["main", "overflow"];
 fn launch(exe: &Path, job: &windows::Job, area: &str, block: bool) -> Option<Child> {
     let mut child = Command::new(exe)
         .args(["--worker", area])
+        .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

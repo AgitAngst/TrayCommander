@@ -144,6 +144,60 @@ pub fn scan() -> String {
         .unwrap_or_else(|| crate::report::Report::unavailable("interface"))
 }
 
+pub fn catalog_worker() -> std::process::ExitCode {
+    use std::{io::Write, process::ExitCode};
+    let Some(ids) = registrations() else {
+        return ExitCode::FAILURE;
+    };
+    let bytes: Vec<_> = ids.into_iter().flat_map(u32::to_le_bytes).collect();
+    if std::io::stdout().write_all(&bytes).is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+pub(crate) fn catalog() -> Option<Vec<u32>> {
+    use std::{
+        io::Read,
+        time::{Duration, Instant},
+    };
+    let job = crate::windows::Job::new()?;
+    let mut child = crate::launch(&std::env::current_exe().ok()?, &job, "catalog", false)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().ok()? {
+            if !status.success() {
+                return None;
+            }
+            // Снимок ограничен 1024 регистрациями; пути через канал не передаются.
+            let mut bytes = Vec::new();
+            child
+                .stdout
+                .take()?
+                .take(4097)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if !bytes.len().is_multiple_of(4) {
+                return None;
+            }
+            return Some(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
+                    .collect(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    drop(job);
+    let _ = child.wait();
+    None
+}
+
 pub(crate) fn registrations() -> Option<Vec<u32>> {
     Some(
         snapshot()?

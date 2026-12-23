@@ -117,6 +117,7 @@ mod tests {
             file: None,
             click: None,
             approved: BTreeSet::new(),
+            picker: Default::default(),
             events: events::Tracker::default(),
             demo: true,
         }

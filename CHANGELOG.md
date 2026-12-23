@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0
+
+- Add **Add from tray…** to the options menu in the panel and resident mode. Scan on demand in an isolated worker with a three-second timeout.
+- List one entry per executable, skipping Tray Commander and paths already configured in the active profile. Choose the main panel or an existing group, including nested groups.
+- Show the full executable path and destination before saving. New rules ask before each launch. Canceling leaves the file untouched.
+
 ## 2.2.0
 
 - Add cooperative icon hiding for applications that integrate the owner helper. Require an exact executable path, an active `hide` rule and **Allow hiding until exit**. The switch starts off and is unavailable in demo mode.

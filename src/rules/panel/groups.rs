@@ -233,6 +233,9 @@ pub(super) extern "C" fn edit(
             std::slice::from_raw_parts_mut(buffer, len),
         )
     };
+    if action >= 6 {
+        return manage::command(panel, action, index, buf);
+    }
     if action == 0 {
         let Ok(path) = panel.heading(index) else {
             return -4;
@@ -272,9 +275,23 @@ mod tests {
             rows: vec![],
             click: None,
             approved: BTreeSet::new(),
+            picker: Default::default(),
             events: events::Tracker::default(),
             demo: true,
         }
+    }
+    #[test]
+    fn add_preserves_other_profile_and_rejects_duplicate() {
+        let mut p = panel();
+        let first = p.source.split("profile\tРабота").next().unwrap().to_owned();
+        manage::add(&mut p, r"C:\Demo\New.exe", "Команда").unwrap();
+        assert!(p.source.starts_with(&first));
+        let saved = p.source.clone();
+        assert_eq!(
+            manage::add(&mut p, r"c:\demo\new.exe", ""),
+            Err("duplicate")
+        );
+        assert_eq!(saved, p.source);
     }
     fn find(p: &mut Panel, name: &str) -> usize {
         p.rows = p.view.rows(&p.config.profiles[1], "");

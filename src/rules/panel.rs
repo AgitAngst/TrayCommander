@@ -2,6 +2,7 @@ use super::*;
 mod events;
 mod groups;
 mod launch;
+mod manage;
 mod order;
 mod settings;
 
@@ -121,6 +122,7 @@ fn app_name(rule: &Rule) -> &str {
 }
 
 struct Panel {
+    picker: manage::Picker,
     events: events::Tracker,
     source: String,
     file: Option<PathBuf>,
@@ -433,6 +435,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         .or_else(|| detect_profile(&config))
         .ok_or("processes")?;
     let mut panel = Panel {
+        picker: Default::default(),
         file,
         source,
         roots: roots(&config.profiles[selected]),
@@ -499,6 +502,7 @@ fn trigger_priority_and_manual_override() {
 fn tray_targets() {
     let config = parse(DEMO).unwrap();
     let mut panel = Panel {
+        picker: Default::default(),
         file: None,
         source: DEMO.to_owned(),
         roots: roots(&config.profiles[0]),

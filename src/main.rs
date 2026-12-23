@@ -63,6 +63,7 @@ fn main() -> ExitCode {
                 && (area == "main"
                     || area == "overflow"
                     || area == "owners"
+                    || area == "catalog"
                     || area == "links"
                     || area == "preview-local"
                     || area == "preview-portable") =>
@@ -76,6 +77,8 @@ fn main() -> ExitCode {
                     Ok(row) => println!("{row}"),
                     Err(reason) => println!("status=unavailable reason={reason}"),
                 }
+            } else if area == "catalog" {
+                return tray_commander::owners::catalog_worker();
             } else if area == "links" {
                 println!("{}", tray_commander::owners::links());
             } else if area == "owners" {

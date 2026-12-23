@@ -32,6 +32,10 @@ fn may_hide(profile: &Profile, app: &str) -> bool {
 }
 
 fn allowed(profile: &Profile, pid: i32) -> bool {
+    process_path(pid as u32).is_some_and(|path| may_hide(profile, &path.to_lowercase()))
+}
+
+pub(super) fn process_path(pid: u32) -> Option<String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     unsafe extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
@@ -43,9 +47,9 @@ fn allowed(profile: &Profile, pid: i32) -> bool {
         ) -> i32;
     }
     // SAFETY: дескриптор только для запроса пути, после проверки закрывается OwnedHandle.
-    let handle = unsafe { OpenProcess(0x1000, 0, pid as u32) };
+    let handle = unsafe { OpenProcess(0x1000, 0, pid) };
     if handle.is_null() {
-        return false;
+        return None;
     }
     let process = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut path = [0u16; 1024];
@@ -55,10 +59,9 @@ fn allowed(profile: &Profile, pid: i32) -> bool {
         QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len)
     } == 0
     {
-        return false;
+        return None;
     }
-    String::from_utf16(&path[..len as usize])
-        .is_ok_and(|path| may_hide(profile, &path.to_lowercase()))
+    String::from_utf16(&path[..len as usize]).ok()
 }
 
 pub(super) extern "C" fn setting(ctx: *mut c_void, key: i32, value: i32) -> i32 {

@@ -58,7 +58,7 @@ struct Panel {
     bool preview;
     bool watching,changed,unavailable;
     UINT visibilityQuery;
-    bool allowHide;
+    bool allowHide,scanning;
     States states;
     Launch launch;
     int pending, pressed;
@@ -468,7 +468,7 @@ static void paint(HDC dc) {
     }
     if (!p.used) {
         text(dc,rect(12,171,320,36),*p.query ? tr(L"Совпадений нет",L"No matches") :
-            tr(L"Добавьте правила panel или group",L"Add panel or group rules"),p.font,c.weak,DT_CENTER);
+            tr(L"••• → Добавить из трея…",L"••• → Add from tray…"),p.font,c.weak,DT_CENTER);
     }
     wchar_t name[512]{};
     int id=p.hover ? p.hover : GetDlgCtrlID(GetFocus());
@@ -726,6 +726,7 @@ static bool watchEvents(Panel& p,bool enabled) {
     readEvents(p,enabled ? 8 : 9,0);
     return true;
 }
+#include "manage.h"
 static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
@@ -765,6 +766,11 @@ static void choose(bool options) {
             }
             AppendMenuW(m,MF_STRING,10,tr(L"ⓘ Об обновлениях",L"ⓘ About updates"));
         }
+        if (!p.demo) {
+            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),21,p.scanning ?
+                tr(L"Чтение трея…",L"Reading tray…") : tr(L"Добавить из трея…",L"Add from tray…"));
+        }
     }
     RECT r{};
     GetWindowRect(child(options ? Options : Profile),&r);
@@ -775,6 +781,7 @@ static void choose(bool options) {
     if (options) DestroyMenu(m);
     if (!n) return;
     if (options) {
+        if (n==21) {startScan(p);return;}
         if (n==18) {
             if (!p.visibilityQuery) notice(tr(L"Скрытие недоступно. Перезапустите программу.",L"Hiding unavailable. Restart the app."),MB_ICONWARNING);
             else p.allowHide=!p.allowHide;
@@ -1319,6 +1326,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==12) {finishScan(p);return 0;}
         if (msg==WM_TIMER && wp==11) {releaseControls(p);return 0;}
         if (msg==WM_TIMER && wp==10) {
             if (p.watching && !p.menu && !p.busy && !p.editing && !p.drag)
