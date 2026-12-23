@@ -45,6 +45,33 @@ impl Panel {
         }
     }
 
+    fn change_icon(&mut self, index: usize, source: &str) -> Result<bool> {
+        let root = self
+            .roots
+            .get(index.checked_sub(1).ok_or("group")?)
+            .ok_or("group")?;
+        let mut number = 0;
+        let mut next = String::new();
+        let eol = if self.source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let prefix = format!("icon\t{root}\t");
+        for raw in self.source.split_inclusive('\n') {
+            if raw.starts_with("profile\t") {
+                number += 1;
+                next.push_str(raw);
+                if number == self.selected + 1 && !source.is_empty() {
+                    append_line(&mut next, &format!("{prefix}{source}"), eol);
+                }
+            } else if number != self.selected + 1 || !raw.starts_with(&prefix) {
+                next.push_str(raw);
+            }
+        }
+        self.persist(next)
+    }
+
     fn change_group(&mut self, action: i32, index: usize, name: &str) -> Result<bool> {
         let old = if action == 1 {
             self.view.path.clone()
@@ -125,6 +152,11 @@ impl Panel {
             let ending = &raw[line.len()..];
             let fields: Vec<_> = line.split('\t').collect();
             match fields.as_slice() {
+                ["icon", root, source] if old.len() == 1 && old[0] == *root => {
+                    if !deleting {
+                        next.push_str(&format!("icon\t{}\t{source}{ending}", target[0]));
+                    }
+                }
                 ["group", path] => {
                     let parts = group_path(path)?;
                     if deleting && parts == old {
@@ -206,13 +238,16 @@ pub(super) extern "C" fn edit(
         buf[..name.len()].copy_from_slice(&name);
         return path.len() as i32;
     }
-    if !(1..=4).contains(&action) {
+    if !(1..=5).contains(&action) {
         return -4;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(len);
     let Ok(name) = String::from_utf16(&buf[..end]) else {
         return -4;
     };
+    if action == 5 {
+        return status(panel.change_icon(index, &name));
+    }
     status(panel.change_group(action, index, name.trim()))
 }
 
@@ -240,6 +275,22 @@ mod tests {
             .iter()
             .position(|item| matches!(item,Item::Heading(path,..) if path.last().unwrap()==name))
             .unwrap()
+    }
+    #[test]
+    fn icon_follows_root() {
+        let mut p = panel();
+        p.roots = roots(&p.config.profiles[1]);
+        let root = p.roots[0].clone();
+        assert!(p.change_icon(1, "collage").unwrap());
+        assert!(p.change_icon(1, r"C:\Demo\Blue.ico").unwrap());
+        assert!(p.change_icon(1, r"C:\Demo\Not.exe").is_err());
+        let i = find(&mut p, &root);
+        p.change_group(3, i, "Renamed").unwrap();
+        assert_eq!(p.config.profiles[1].icons["Renamed"], r"C:\Demo\Blue.ico");
+        assert!(p.config.profiles[0].icons.is_empty());
+        let i = find(&mut p, "Renamed");
+        p.change_group(4, i, "").unwrap();
+        assert!(p.config.profiles[1].icons.is_empty());
     }
     #[test]
     fn empty_and_nested_groups() {

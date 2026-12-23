@@ -230,8 +230,22 @@ extern "C" fn update(
     // SAFETY: show_panel передаёт контекст и строку на время одного вызова без вложенности.
     let panel = unsafe { &mut *ctx.cast::<Panel>() };
     // Список в трее не зависит от свёрнутых секций и не меняет открытую папку.
-    if action == 6 {
+    if action == 6 || action == 7 {
         if let Some(root) = index.checked_sub(1).and_then(|i| panel.roots.get(i)) {
+            if action == 7 {
+                match panel.config.profiles[panel.selected]
+                    .icons
+                    .get(root)
+                    .map(String::as_str)
+                {
+                    Some("collage") => emit(8, 1, wide("").as_ptr()),
+                    Some(path) => {
+                        emit(8, 2, wide(path).as_ptr());
+                        return;
+                    }
+                    None => return,
+                }
+            }
             for (n, rule) in panel.config.profiles[panel.selected]
                 .rules
                 .iter()

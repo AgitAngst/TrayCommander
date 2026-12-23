@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <stdint.h>
 #include "tray.h"
+#include "group_icon.h"
 
 using Emit = void (*)(int, size_t, const wchar_t*);
 using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
@@ -34,6 +35,7 @@ struct Panel {
     bool checking, manualCheck, failedUpdate, installing;
     wchar_t release[48];
     Tray tray;
+    GroupImage* building;
     HWND win, edit;
     HFONT font, bold, small;
     HBRUSH field;
@@ -567,6 +569,25 @@ static void draw(const DRAWITEMSTRUCT& d) {
     auto fg=closed ? c.weak : primary ? (c.bg==dark.bg ? RGB(6,20,46) : RGB(255,255,255)) : app ? c.accent : c.text;
     text(dc,r,title,slot ? p.bold : p.font,fg,slot && !app ? DT_LEFT : DT_CENTER);
 }
+static void collectImage(int kind,size_t index,const wchar_t* path) {
+    auto& p=*current;
+    auto& image=*p.building;
+    if (kind==8) {
+        image.mode=static_cast<UINT>(index);
+        if (index==2) image.add(GroupImage::load(path,true));
+    } else if (kind==7 && image.count<4) {
+        image.add(p.demo ? Tray::image(image.count+1) : GroupImage::load(path,false));
+    }
+}
+static HICON groupImage(UINT index) {
+    auto& p=*current;
+    GroupImage image;
+    p.building=&image;
+    p.update(p.model,7,index,L"",0,p.en,collectImage);
+    p.building=nullptr;
+    p.tray.style[index]=image.mode;
+    return image.render();
+}
 static void restoreTray(bool retry=false) {
     auto& p=*current;
     if (!p.tray.enabled) return;
@@ -1089,6 +1110,36 @@ static void hoverTick(Panel& p) {
     else if (!p.outside) p.outside=now;
     else if (now-p.outside>=400) hideTray(p);
 }
+static void chooseIcon(UINT index,int mode) {
+    auto& p=*current;
+    wchar_t path[1024]{};
+    if (mode==1) wcscpy_s(path,L"collage");
+    if (mode==2) {
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize=sizeof(dialog);
+        dialog.hwndOwner=p.win;
+        dialog.lpstrFile=path;
+        dialog.nMaxFile=ARRAYSIZE(path);
+        dialog.lpstrFilter=L"ICO (*.ico)\0*.ico\0";
+        dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
+        p.menu=true;
+        BOOL chosen=GetOpenFileNameW(&dialog);
+        p.menu=false;
+        if (!chosen && !CommDlgExtendedError()) return;
+        HICON icon=chosen ? GroupImage::load(path,true) : nullptr;
+        if (!icon) {
+            notice(tr(L"Выберите файл ICO на локальном диске.",L"Choose an ICO file on a local drive."),MB_ICONWARNING);
+            return;
+        }
+        DestroyIcon(icon);
+    }
+    if (p.group(p.model,5,index,path,ARRAYSIZE(path))<0) {
+        notice(tr(L"Не удалось сохранить значок. Проверьте файл правил.",L"Could not save the icon. Check the rules file."),MB_ICONWARNING);
+        return;
+    }
+    if (IsWindowVisible(p.win)) refresh();
+    restoreTray();
+}
 static void trayEvent(WPARAM wp,LPARAM lp) {
     auto& p=*current;
     auto& tray=p.tray;
@@ -1119,6 +1170,12 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
         HMENU m=CreatePopupMenu();
         if (!m) return;
         AppendMenuW(m,MF_STRING,1,index ? tr(L"Открыть группу",L"Open group") : tr(L"Открыть панель",L"Open panel"));
+        if (index) {
+            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+            const wchar_t* items[]={tr(L"Номер группы",L"Group number"),tr(L"Коллаж приложений",L"App collage"),
+                tr(L"Выбрать значок ICO…",L"Choose ICO file…")};
+            for (UINT i=0;i<3;++i) AppendMenuW(m,MF_STRING|(tray.style[index]==i ? MF_CHECKED : 0),3+i,items[i]);
+        }
         AppendMenuW(m,MF_SEPARATOR,0,nullptr);
         AppendMenuW(m,MF_STRING,2,tr(L"Выход",L"Exit"));
         POINT pt{};
@@ -1131,6 +1188,7 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
         p.menu=false;
         PostMessageW(p.win,WM_NULL,0,0);
         if (n==1) openTray(index);
+        if (index && n>=3 && n<=5) chooseIcon(index,n-3);
         if (n==2) DestroyWindow(p.win);
     }
 }
@@ -1438,6 +1496,7 @@ extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Up
     Panel p{};
     p.updates=updates; p.service=service; p.failedUpdate=failed;
     p.tray.enabled=tray;
+    p.tray.custom=groupImage;
     current=&p;
     p.model=ctx; p.update=update; p.version=version; p.demo=demo;
     p.reorder=reorder;

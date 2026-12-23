@@ -11,6 +11,8 @@ struct Tray {
     wchar_t names[limit+1][257]{};
     DWORD dismissed=0;
     bool recent=false;
+    HICON (*custom)(UINT)=nullptr;
+    UINT style[limit+1]{};
 
     static HICON image(UINT index) {
         // Прямой ARGB без шрифтов и внешних файлов, рисунок на сетке 16×16.
@@ -82,7 +84,8 @@ struct Tray {
             d.uCallbackMessage=callback;
             if (i) _snwprintf_s(d.szTip,_TRUNCATE,L"Tray Commander · %u · %s",i,names[i]);
             else wcscpy_s(d.szTip,L"Tray Commander");
-            d.hIcon=image(i);
+            d.hIcon=i && custom ? custom(i) : nullptr;
+            if (!d.hIcon) d.hIcon=image(i);
             if (!d.hIcon) {
                 incomplete=true;
                 if (!i) return false;

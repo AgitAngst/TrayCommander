@@ -13,6 +13,22 @@ static HRESULT anchor(const NOTIFYICONIDENTIFIER*,RECT* r) {*r={500,500,530,530}
 #include "../native/panel.cpp"
 
 int main() {
+    auto exercise=[](){
+      for (int n=0;n<=4;++n) {
+        GroupImage image;
+        for (int i=0;i<n;++i) image.add(Tray::image(i+1));
+        auto icon=image.render();
+        assert((icon!=nullptr)==(n!=0));
+        if (icon) DestroyIcon(icon);
+      }
+    };
+    // Первый вызов создаёт системные объекты GDI процесса.
+    exercise();
+    DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    DWORD handles=GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);
+    for (int i=0;i<100;++i) exercise();
+    assert(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==before);
+    assert(GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)==handles);
     Panel p{};
     current=&p;
     p.win=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"Test",WS_POPUP,0,0,320,400,

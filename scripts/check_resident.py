@@ -163,7 +163,7 @@ def check(exe):
         rows(0)
         registrations(2)
         post(CALLBACK, 0, (2 << 16) | 0x7B)  # WM_CONTEXTMENU
-        for key in (40, 40, 13):
+        for key in (40, 40, 40, 40, 40, 13):  # Выход после настроек кнопки
             post(0x100, key)
         if proc.wait(timeout=3):
             raise RuntimeError("Exit failed")

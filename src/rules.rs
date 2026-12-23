@@ -27,6 +27,7 @@ struct Rule {
 }
 
 struct Profile {
+    icons: BTreeMap<String, String>,
     name: String,
     trigger: Option<String>,
     rules: Vec<Rule>,
@@ -39,11 +40,15 @@ struct Config {
 }
 
 fn executable(s: &str) -> Result<String> {
+    local_file(s, ".exe").map(str::to_lowercase)
+}
+
+fn local_file<'a>(s: &'a str, extension: &str) -> Result<&'a str> {
     let b = s.as_bytes();
     if b.len() < 8
         || !b[0].is_ascii_alphabetic()
         || &b[1..3] != b":\\"
-        || !s.to_ascii_lowercase().ends_with(".exe")
+        || !s.to_ascii_lowercase().ends_with(extension)
         || s[3..].split('\\').any(|p| {
             p.is_empty()
                 || p.ends_with(['.', ' '])
@@ -52,7 +57,7 @@ fn executable(s: &str) -> Result<String> {
     {
         return Err("path");
     }
-    Ok(s.to_lowercase())
+    Ok(s)
 }
 
 fn label(s: &str) -> bool {
@@ -109,12 +114,31 @@ fn parse(text: &str) -> Result<Config> {
                     Some(executable(trigger)?)
                 };
                 profiles.push(Profile {
+                    icons: BTreeMap::new(),
                     groups: BTreeSet::new(),
                     name: name.to_string(),
                     trigger,
                     rules: vec![],
                 });
                 apps.clear();
+            }
+            ["icon", group, source] => {
+                if !label(group)
+                    || (*source != "collage"
+                        && (source.encode_utf16().count() >= 1024
+                            || local_file(source, ".ico").is_err()))
+                {
+                    return Err("icon");
+                }
+                if profiles
+                    .last_mut()
+                    .ok_or("profile")?
+                    .icons
+                    .insert(group.to_string(), source.to_string())
+                    .is_some()
+                {
+                    return Err("duplicate");
+                }
             }
             ["group", path] => {
                 if !profiles

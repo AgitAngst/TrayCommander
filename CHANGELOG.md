@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.0
+
+- Right-click a tray group to choose a local ICO file, show an app collage or restore its number. The menu marks the current choice.
+- Combine up to four available executable icons in rule order, including nested apps. Use a single icon at full size and fall back to the group number if no image is available.
+- Save the selection per profile, carry it across group renames and remove it when deleting a group. Older versions require removing `icon` rows before downgrade. ICO files stay on disk and are not included in exports.
+
 ## 1.8.0
 
 - Open group grids on hover after 250, 500 or 900 ms. Click-only remains the default. Choose a delay or read the explanation in the main tray panel's options.
