@@ -113,6 +113,17 @@ def run(exe, root):
         post(0x111, 6, popup("#32770"))
         wait_for(lambda: file.read_bytes() == before)
         print("move=ok launch=ok create=ok rename=ok default=ok delete=ok")
+        options(23, 20)
+        edit = user.GetDlgItem(win, 3)
+        wait_for(lambda: user.IsWindowVisible(edit))
+        text = ct.create_unicode_buffer("Local")
+        user.SendMessageW(edit, 12, 0, ct.addressof(text))
+        external = before + b"profile\tExternal\t-\n"
+        file.write_bytes(external)
+        post(0x111, 8)
+        assert user.IsWindowVisible(edit) and file.read_bytes() == external
+        post(0x111, 9)
+        print("conflict=ok")
     finally:
         (root / "exit").touch()
         panel.kill()

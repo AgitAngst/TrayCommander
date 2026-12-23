@@ -39,6 +39,8 @@ def live(exe):
 
 
 def check(exe):
+    user.SetThreadDpiAwarenessContext.argtypes = [wt.HANDLE]
+    user.SetThreadDpiAwarenessContext(-4)
     baseline = live(exe)
     proc = subprocess.Popen([exe, "--tray", "--demo"], creationflags=CREATE)
     try:
@@ -104,21 +106,40 @@ def check(exe):
                 raise ct.WinError(ct.get_last_error())
             return r.left, r.top, r.right-r.left, r.bottom-r.top
 
-        normal = bounds()
+        class MonitorInfo(ct.Structure):
+            _fields_ = [("size", wt.DWORD), ("monitor", wt.RECT), ("work", wt.RECT),
+                        ("flags", wt.DWORD)]
+
+        user.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+        user.MonitorFromWindow.restype = wt.HANDLE
+        user.GetMonitorInfoW.argtypes = [wt.HANDLE, ct.POINTER(MonitorInfo)]
+        user.GetDpiForWindow.argtypes = [wt.HWND]
+
+        def editor_size():
+            info = MonitorInfo(ct.sizeof(MonitorInfo))
+            if not user.GetMonitorInfoW(user.MonitorFromWindow(w, 2), ct.byref(info)):
+                raise ct.WinError(ct.get_last_error())
+            area = info.work
+            dpi = min(user.GetDpiForWindow(w), (area.right-area.left)*96//360,
+                      (area.bottom-area.top)*96//420)
+            return (344*dpi+48)//96, (404*dpi+48)//96
+
         post(CALLBACK, 0, (2 << 16) | 0x400)
         rows(3)
+        if user.GetDlgItem(w, 13):
+            raise RuntimeError("Extra tile allocated before first use")
         for group in (3, 4, 2) * 4:
             if not user.PostMessageW(w, CALLBACK, 0, (group << 16) | 0x400):
                 raise ct.WinError(ct.get_last_error())
             until = time.monotonic() + 0.055
             while time.monotonic() < until:
-                if bounds()[2] >= normal[2]:
+                if bounds()[2] >= editor_size()[0]:
                     raise RuntimeError("Editor geometry during group switch")
                 time.sleep(0.002)
         rows(3)
         post(0x10)
         rows(0)
-        if bounds()[2] >= normal[2]:
+        if bounds()[2] >= editor_size()[0]:
             raise RuntimeError("Hidden grid restored editor geometry")
         post(CALLBACK, 0, (3 << 16) | 0x400)  # NIN_SELECT: вторая группа
         rows(4)
@@ -137,8 +158,12 @@ def check(exe):
             raise RuntimeError("Unexpected toolbar in icon grid")
         post(0x111, 10)  # Открыть группу в редакторе
         rows(5)
-        if bounds() != normal:
+        if bounds()[2:] != editor_size():
             raise RuntimeError("Editor geometry not restored")
+        before = bounds()
+        post(0x7E)  # WM_DISPLAYCHANGE: повторная разметка на том же мониторе.
+        if bounds() != before:
+            raise RuntimeError("Editor moved after repeated layout")
         post(CALLBACK, 0, (1 << 16) | 0x401)  # NIN_KEYSELECT: корень
         rows(14)
         post(CALLBACK, 0, (1 << 16) | 0x400)

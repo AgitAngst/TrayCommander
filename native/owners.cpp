@@ -125,6 +125,25 @@ static bool readOwners(void* ctx, Emit emit) {
     return true;
 }
 
+using AppVisitor=void (*)(void*,DWORD,const wchar_t*,unsigned,bool);
+// Не оставлять в стеке потока окна 64 КиБ для редких длинных путей.
+static void visitApp(void* ctx,AppVisitor emit,DWORD pid,const wchar_t* name,unsigned len) {
+    auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    wchar_t local[512];
+    DWORD size=ARRAYSIZE(local);
+    auto path=local;
+    bool ok=process && QueryFullProcessImageNameW(process,0,path,&size);
+    if (!ok && process && GetLastError()==ERROR_INSUFFICIENT_BUFFER) {
+        size=32768;
+        path=static_cast<wchar_t*>(VirtualAlloc(nullptr,size*sizeof(wchar_t),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        ok=path && QueryFullProcessImageNameW(process,0,path,&size);
+    }
+    if (process) CloseHandle(process);
+    if (ok) emit(ctx,pid,path,size,true);
+    else emit(ctx,pid,name,len,false);
+    if (path && path!=local) VirtualFree(path,0,MEM_RELEASE);
+}
+
 // В частых проверках читаем имена одним запросом, без Process32Next для каждого PID.
 // При несовместимой структуре или нехватке памяти остаётся обычный Toolhelp.
 static bool filteredApps(void* ctx,void (*emit)(void*,DWORD,const wchar_t*,unsigned,bool),
@@ -152,13 +171,7 @@ static bool filteredApps(void* ctx,void (*emit)(void*,DWORD,const wchar_t*,unsig
                 reinterpret_cast<UINT_PTR>(name.Buffer)-reinterpret_cast<UINT_PTR>(base)>used-name.Length ||
                 reinterpret_cast<UINT_PTR>(name.Buffer)%2)) return false;
             if (pass && pid && candidate(ctx,name.Buffer,static_cast<unsigned>(len))) {
-                wchar_t path[32768];
-                DWORD length=ARRAYSIZE(path);
-                auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
-                if (process && QueryFullProcessImageNameW(process,0,path,&length))
-                    emit(ctx,pid,path,length,true);
-                else emit(ctx,pid,name.Buffer,static_cast<unsigned>(len),false);
-                if (process) CloseHandle(process);
+                visitApp(ctx,emit,pid,name.Buffer,static_cast<unsigned>(len));
             }
             auto step=item->NextEntryOffset;
             if (!step) break;
@@ -183,14 +196,7 @@ extern "C" bool running_apps(void* ctx, void (*emit)(void*, DWORD, const wchar_t
             ok=Process32NextW(list,&item);
             continue;
         }
-        wchar_t actual[32768];
-        DWORD size = ARRAYSIZE(actual);
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, item.th32ProcessID);
-        if (process && QueryFullProcessImageNameW(process, 0, actual, &size))
-            emit(ctx, item.th32ProcessID, actual, size, true);
-        else
-            emit(ctx, item.th32ProcessID, item.szExeFile, static_cast<unsigned>(wcslen(item.szExeFile)), false);
-        if (process) CloseHandle(process);
+        visitApp(ctx,emit,item.th32ProcessID,item.szExeFile,static_cast<unsigned>(wcslen(item.szExeFile)));
         ok = Process32NextW(list, &item);
     }
     bool complete = GetLastError() == ERROR_NO_MORE_FILES;

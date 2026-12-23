@@ -11,11 +11,15 @@ import time
 from check_resident import CALLBACK, CREATE, find, live, owner, user
 
 
-def check(exe):
+def check(exe, long_path=False):
     before = live(exe)
     with tempfile.TemporaryDirectory(dir=exe.parent) as folder:
         panel = Path(folder) / "panel.exe"
-        trigger = Path(folder) / "trigger.exe"
+        parent = Path(folder)
+        if long_path:
+            parent = parent.joinpath(*(["profile" * 16] * 5))
+            parent.mkdir(parents=True)
+        trigger = parent / "trigger.exe"
         for path in (panel, trigger):
             shutil.copyfile(exe, path)
         file = panel.with_name("tray-commander.tsv")
@@ -59,6 +63,7 @@ def check(exe):
             expect(1)
             # Этот процесс ждёт стартовый байт и не обращается к оболочке.
             child = subprocess.Popen([trigger, "--worker", "main"], stdin=subprocess.PIPE,
+                                     executable="\\\\?\\" + str(trigger) if long_path else None,
                                      creationflags=CREATE)
             time.sleep(5.4)
             expect(2)
@@ -94,4 +99,4 @@ def check(exe):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve())
+    check(Path(sys.argv[1]).resolve(), "--long" in sys.argv[2:])

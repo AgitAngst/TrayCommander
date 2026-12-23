@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shellscalingapi.h>
+#pragma comment(lib,"shcore.lib")
 #undef small
 #include <cwchar>
 #include <cstdlib>
@@ -72,7 +74,8 @@ struct Panel {
     int dpi, theme, page, lines, column, used, hover;
     Slot slots[Slots];
     bool flyout;
-    RECT normal;
+    RECT work, anchor;
+    bool contrast;
     HICON icons[Slots];
     BYTE closed[Slots];
     size_t nameLength[Slots];
@@ -88,14 +91,60 @@ static thread_local Panel* current;
 static int px(int n) { return MulDiv(n,current->dpi,96); }
 static const wchar_t* tr(const wchar_t* ru,const wchar_t* en) { return current->en ? en : ru; }
 static HWND child(int id) { return GetDlgItem(current->win,id); }
+static Colors systemColors() {
+    auto bg=GetSysColor(COLOR_WINDOW), fg=GetSysColor(COLOR_WINDOWTEXT);
+    return {bg,bg,bg,bg,fg,fg,GetSysColor(COLOR_HIGHLIGHT),fg};
+}
 static void theme() {
     auto& p=*current;
     DWORD value=1, size=sizeof(value);
     RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&value,&size);
     p.colors=(p.theme==1 || (!p.theme && !value)) ? dark : light;
+    HIGHCONTRASTW hc{};
+    hc.cbSize=sizeof(hc);
+    p.contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) &&
+        (hc.dwFlags&HCF_HIGHCONTRASTON);
+    if (p.contrast) p.colors=systemColors();
     if (p.field) DeleteObject(p.field);
     p.field=CreateSolidBrush(p.colors.face);
+}
+static int fitDpi(const RECT& work,int dpi) {
+    return max(1,min(dpi,min((work.right-work.left)*96/360,(work.bottom-work.top)*96/420)));
+}
+static void screen(Panel& p) {
+    NOTIFYICONIDENTIFIER key{};
+    key.cbSize=sizeof(key);
+    key.hWnd=p.win;
+    key.uID=p.tray.opened+1;
+    RECT anchor{};
+    if (!p.tray.enabled || FAILED(Shell_NotifyIconGetRect(&key,&anchor)) || IsRectEmpty(&anchor)) {
+        POINT pt{};
+        if (p.tray.enabled) GetCursorPos(&pt);
+        else GetWindowRect(p.win,&anchor);
+        if (IsRectEmpty(&anchor)) anchor={pt.x,pt.y,pt.x+1,pt.y+1};
+    }
+    auto monitor=MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize=sizeof(info);
+    if (GetMonitorInfoW(monitor,&info)) p.work=info.rcWork;
+    p.anchor=anchor;
+}
+static POINT popup(const Panel& p,int width,int height) {
+    auto work=p.work, exclude=p.anchor;
+    POINT pt{(exclude.left+exclude.right)/2,exclude.top};
+    SIZE size{width,height};
+    RECT result{};
+    if (!p.tray.enabled) return {work.right-width-px(8),work.bottom-height-px(8)};
+    InflateRect(&exclude,px(8),px(8));
+    pt.y=exclude.top;
+    if (!CalculatePopupWindowPosition(&pt,&size,TPM_VERTICAL|TPM_BOTTOMALIGN|TPM_CENTERALIGN|
+            TPM_WORKAREA,&exclude,&result)) {
+        result.left=pt.x-width/2;
+        result.top=pt.y-height>=work.top ? pt.y-height : exclude.bottom;
+    }
+    return {max(work.left,min(result.left,work.right-width)),
+            max(work.top,min(result.top,work.bottom-height))};
 }
 static void place(HWND h,int x,int y,int w,int height) {
     MoveWindow(h,px(x),px(y),px(x+w)-px(x),px(y+height)-px(y),FALSE);
@@ -139,6 +188,14 @@ static void updateApps(Panel& p) {
         InvalidateRect(p.win,nullptr,FALSE);
     }
 }
+static HWND tile(Panel& p,int row) {
+    if (auto h=child(First+row)) return h;
+    auto h=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW|BS_NOTIFY,
+        0,0,0,0,p.win,reinterpret_cast<HMENU>(static_cast<INT_PTR>(First+row)),GetModuleHandleW(nullptr),nullptr);
+    if (h) SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(p.font),FALSE);
+    else PostQuitMessage(1);
+    return h;
+}
 static void emit(int kind,size_t index,const wchar_t* text) {
     auto& p=*current;
     if (kind==116) {p.unavailable=index!=0;return;}
@@ -151,7 +208,8 @@ static void emit(int kind,size_t index,const wchar_t* text) {
     if (kind==7) {
         if (p.lines++/capacity!=p.page) return;
         int row=p.used++;
-        HWND h=child(First+row);
+        HWND h=tile(p,row);
+        if (!h) return;
         p.slots[row]={index,7,0};
         place(h,6+(row%columns)*40,6+(row/columns)*40,36,36);
         appIcon(p,row,text);
@@ -199,7 +257,8 @@ static void emit(int kind,size_t index,const wchar_t* text) {
     int line=p.lines-1, col=p.column;
     p.column=app ? (col+1)%6 : 0;
     if (line/6!=p.page || p.used>=Slots) return;
-    HWND h=child(First+p.used);
+    HWND h=tile(p,p.used);
+    if (!h) return;
     p.slots[p.used++]={index,kind,p.section};
     place(h,12+(app ? col*54 : 0),(p.searching ? 88 : 60)+line%6*40,app ? 50 : 320,36);
     if (app) appIcon(p,p.used-1,text);
@@ -269,24 +328,9 @@ static void listGroup(Panel& p) {
         if (p.lines>capacity*(p.page+1)) ShowWindow(child(Next),SW_SHOWNA);
         bottom+=34;
     }
-    NOTIFYICONIDENTIFIER key{};
-    key.cbSize=sizeof(key);
-    key.hWnd=p.win;
-    key.uID=p.tray.opened+1;
-    RECT anchor{};
-    POINT pt{};
-    if (SUCCEEDED(Shell_NotifyIconGetRect(&key,&anchor)) && !IsRectEmpty(&anchor))
-        pt={(anchor.left+anchor.right)/2,anchor.top};
-    else GetCursorPos(&pt);
-    MONITORINFO monitor{};
-    monitor.cbSize=sizeof(monitor);
-    GetMonitorInfoW(MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST),&monitor);
-    auto work=monitor.rcWork;
     int width=px(8+40*(p.used ? min(columns,p.lines) : columns)), height=px(bottom);
-    int x=max(work.left,min(pt.x-width/2,work.right-width));
-    int y=max(work.top,min(pt.y-px(8),work.bottom-px(12))-height);
-    p.destination={x,y};
-    SetWindowPos(p.win,nullptr,x,y,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
+    p.destination=popup(p,width,height);
+    SetWindowPos(p.win,nullptr,p.destination.x,p.destination.y,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
     auto region=CreateRoundRectRgn(0,0,width+1,height+1,px(16),px(16));
     if (region && !SetWindowRgn(p.win,region,FALSE)) DeleteObject(region);
     RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
@@ -317,7 +361,7 @@ static void releaseControls(Panel& p) {
     p.update(p.model,11,0,L"",0,p.en,emit);
     // Вернуть Windows незанятые страницы кучи, не вытесняя рабочую память окна.
     HEAP_OPTIMIZE_RESOURCES_INFORMATION compact{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,0};
-    HeapSetInformation(GetProcessHeap(),HeapOptimizeResources,&compact,sizeof(compact));
+    HeapSetInformation(nullptr,HeapOptimizeResources,&compact,sizeof(compact));
     p.busy=false;
 }
 static void hideTray(Panel& p) {
@@ -344,13 +388,23 @@ static void hideTray(Panel& p) {
     if (style&WS_EX_LAYERED) SetWindowLongPtrW(p.win,GWL_EXSTYLE,style&~static_cast<LONG_PTR>(WS_EX_LAYERED));
     SetWindowRgn(p.win,nullptr,FALSE);
 }
-static void restoreEditor(Panel& p) {
-    auto r=p.normal;
-    SetWindowPos(p.win,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER);
+static void editorLayout(Panel& p) {
     place(child(Mode),218,9,78,30);
+    place(child(Options),300,9,32,30);
+    if (p.editing) place(p.edit,24,165,296,22);
+    else place(p.edit,20,58,304,21);
+    place(child(Profile),12,362,118,30);
+    place(child(Add),134,362,78,30);
+    place(child(Save),208,246,120,30);
+    place(child(Cancel),84,246,116,30);
     place(child(Prev),256,362,36,30);
     place(child(Next),296,362,36,30);
-    for (int id:{Mode,Options,Profile}) ShowWindow(child(id),SW_SHOWNA);
+}
+static void restoreEditor(Panel& p) {
+    auto pt=popup(p,px(344),px(404));
+    SetWindowPos(p.win,nullptr,pt.x,pt.y,px(344),px(404),SWP_NOACTIVATE|SWP_NOZORDER);
+    editorLayout(p);
+    if (!p.editing) for (int id:{Mode,Options,Profile}) ShowWindow(child(id),SW_SHOWNA);
 }
 static void refresh(int action=0,size_t index=0,bool paging=false) {
     auto& p=*current;
@@ -423,7 +477,7 @@ static void paint(HDC dc) {
     auto& p=*current;
     auto c=p.colors;
     if (p.flyout) {
-        fill(dc,rect(0,0,344,404),c.bg==dark.bg ? RGB(38,40,44) : RGB(226,234,238));
+        fill(dc,rect(0,0,344,404),p.contrast ? c.bg : c.bg==dark.bg ? RGB(38,40,44) : RGB(226,234,238));
         if (p.lines>capacity) {
             wchar_t count[32];
             swprintf_s(count,L"%d / %d",p.page+1,(p.lines+capacity-1)/capacity);
@@ -550,13 +604,18 @@ static void draw(const DRAWITEMSTRUCT& d) {
     bool focus=GetFocus()==d.hwndItem || static_cast<int>(d.CtlID)==p.drop;
     auto dc=d.hDC;
     RECT r=d.rcItem;
-    if (p.flyout) {
+    if (p.flyout && !p.contrast) {
         c.bg=c.face=c.bg==dark.bg ? RGB(38,40,44) : RGB(226,234,238);
     }
     fill(dc,r,slot || p.editing ? c.bg : c.face);
     auto bg=(d.itemState&ODS_SELECTED) ? c.edge : p.hover==static_cast<int>(d.CtlID) ? c.raised : app ? c.card : slot ? c.bg : c.raised;
     bool primary=d.CtlID==Save && p.editing!=4;
     if (primary) bg=c.accent;
+    if (p.contrast) {
+        bool highlighted=primary || (d.itemState&ODS_SELECTED) || p.hover==static_cast<int>(d.CtlID);
+        bg=highlighted ? GetSysColor(COLOR_HIGHLIGHT) : c.bg;
+        c.text=c.weak=c.accent=highlighted ? GetSysColor(COLOR_HIGHLIGHTTEXT) : c.text;
+    }
     auto pen=SelectObject(dc,GetStockObject(DC_PEN));
     auto brush=SelectObject(dc,GetStockObject(DC_BRUSH));
     SetDCPenColor(dc,focus ? (primary ? c.text : c.accent) : bg);
@@ -564,6 +623,11 @@ static void draw(const DRAWITEMSTRUCT& d) {
     RoundRect(dc,0,0,r.right,r.bottom,px(12),px(12));
     SelectObject(dc,pen);
     SelectObject(dc,brush);
+    if (p.contrast && focus) {
+        RECT inner=r;
+        InflateRect(&inner,-px(3),-px(3));
+        FrameRect(dc,&inner,GetSysColorBrush(bg==c.bg ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHTTEXT));
+    }
     if (app && p.zone && static_cast<int>(d.CtlID)==p.drop) {
         RECT mark=r;
         if (p.zone<0) mark.right=px(3); else mark.left=r.right-px(3);
@@ -601,7 +665,7 @@ static void draw(const DRAWITEMSTRUCT& d) {
     }
     InflateRect(&r,-px(5),0);
     auto fg=closed ? c.weak : primary ? (c.bg==dark.bg ? RGB(6,20,46) : RGB(255,255,255)) : app ? c.accent : c.text;
-    text(dc,r,title,slot ? p.bold : p.font,fg,slot && !app ? DT_LEFT : DT_CENTER);
+    text(dc,r,title,slot ? p.bold : p.font,p.contrast ? c.text : fg,slot && !app ? DT_LEFT : DT_CENTER);
 }
 static void collectImage(int kind,size_t index,const wchar_t* path) {
     auto& p=*current;
@@ -1167,17 +1231,40 @@ static bool dragMessage(const MSG& m) {
     return true;
 }
 static bool prepare(Panel& p);
+static HFONT font(int size,bool bold=false);
+static void scalePanel(Panel& p) {
+    screen(p);
+    UINT x=0,y=0;
+    auto monitor=MonitorFromRect(&p.anchor,MONITOR_DEFAULTTONEAREST);
+    if (FAILED(GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&x,&y)) || !x) x=GetDpiForWindow(p.win);
+    int dpi=fitDpi(p.work,static_cast<int>(x));
+    if (p.dpi==dpi) return;
+    int old=p.dpi;
+    p.dpi=dpi;
+    if (!p.edit) return;
+    auto regular=font(14),bold=font(14,true),caption=font(12);
+    if (!regular || !bold || !caption) {
+        DeleteObject(regular); DeleteObject(bold); DeleteObject(caption);
+        p.dpi=old;
+        return;
+    }
+    for (int id=1;id<First+Slots;++id)
+        SendMessageW(child(id),WM_SETFONT,reinterpret_cast<WPARAM>(regular),FALSE);
+    DeleteObject(p.font); DeleteObject(p.bold); DeleteObject(p.small);
+    p.font=regular; p.bold=bold; p.small=caption;
+}
 static void openTray(UINT index,bool list,bool preview) {
     auto& p=*current;
-    if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
     hideTray(p);
     KillTimer(p.win,11);
+    p.tray.opened=index;
+    scalePanel(p);
+    if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
     if (list && index) {
         p.flyout=true;
         p.searching=false;
     } else restoreEditor(p);
     p.page=0;
-    p.tray.opened=index;
     p.tray.recent=false;
     if (p.watching && index) readEvents(p,10,index);
     refresh(4,index);
@@ -1402,8 +1489,28 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         SetBkColor(dc,p.colors.face);
         return reinterpret_cast<LRESULT>(p.field);
     }
+    case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
-        if (!p.theme && p.edit) { theme(); refresh(); }
+        if (p.edit) {
+            theme();
+            RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        }
+        if (msg!=WM_SETTINGCHANGE || wp!=SPI_SETWORKAREA) break;
+        [[fallthrough]];
+    case WM_DISPLAYCHANGE:
+    case WM_DPICHANGED:
+        // Переразметить после завершения перемещения и системной обработки дочерних окон.
+        if (p.edit && IsWindowVisible(w)) PostMessageW(w,WM_APP+73,0,0);
+        return 0;
+    case WM_APP+73:
+        if (p.edit && !p.busy && IsWindowVisible(w)) {
+            finishMotion(p);
+            scalePanel(p);
+            if (!p.flyout) restoreEditor(p);
+            refresh();
+            RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        }
         return 0;
     case WM_MOUSEWHEEL: command(GET_WHEEL_DELTA_WPARAM(wp)>0 ? Prev : Next); return 0;
     case WM_COMMAND:
@@ -1425,12 +1532,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     }
     return DefWindowProcW(w,msg,wp,lp);
 }
-static HFONT font(int size,bool bold=false) {
+static HFONT font(int size,bool bold) {
     return CreateFontW(-px(size),0,0,0,bold ? FW_SEMIBOLD : FW_NORMAL,0,0,0,DEFAULT_CHARSET,
         0,0,CLEARTYPE_QUALITY,0,bold ? L"Segoe UI Semibold" : L"Segoe UI");
 }
 static bool controls(Panel& p) {
-    for (int id=1;id<First+Slots;++id) {
+    for (int id=1;id<First;++id) {
         bool edit=id==Search;
         HWND h=CreateWindowExW(0,edit ? L"EDIT" : L"BUTTON",L"",
             WS_CHILD|WS_TABSTOP|(id<=Next ? WS_VISIBLE : 0)|(edit ? ES_AUTOHSCROLL : BS_OWNERDRAW|BS_NOTIFY),
@@ -1440,16 +1547,8 @@ static bool controls(Panel& p) {
         if (edit) p.edit=h;
     }
     SendMessageW(p.edit,EM_SETLIMITTEXT,256,0);
-    place(child(Mode),218,9,78,30);
-    place(child(Options),300,9,32,30);
+    editorLayout(p);
     SetWindowTextW(child(Options),L"•••");
-    place(p.edit,20,58,304,21);
-    place(child(Profile),12,362,118,30);
-    place(child(Add),134,362,78,30);
-    place(child(Save),208,246,120,30);
-    place(child(Cancel),84,246,116,30);
-    place(child(Prev),256,362,36,30);
-    place(child(Next),296,362,36,30);
     SetWindowTextW(child(Prev),L"‹");
     SetWindowTextW(child(Next),L"›");
     return true;
@@ -1471,16 +1570,19 @@ static bool run(Panel& p) {
     if (!RegisterClassW(&cls)) return false;
     RECT work{};
     if (!SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)) return false;
-    p.dpi=static_cast<int>(GetDpiForSystem());
-    if (work.bottom-work.top<px(420) || work.right-work.left<px(360))
-        p.dpi=min((work.bottom-work.top)*96/420,(work.right-work.left)*96/360);
+    p.work=work;
+    p.dpi=fitDpi(work,static_cast<int>(GetDpiForSystem()));
     p.busy=true;
     p.win=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,cls.lpszClassName,L"Tray Commander",
         WS_POPUP|WS_CLIPCHILDREN,work.right-px(352),work.bottom-px(412),px(344),px(404),
         nullptr,nullptr,cls.hInstance,nullptr);
-    if (!p.win || (!p.tray.enabled && !prepare(p))) return false;
+    if (!p.win) return false;
+    if (!p.tray.enabled) {
+        scalePanel(p);
+        if (!prepare(p)) return false;
+        restoreEditor(p);
+    }
     if (p.tray.enabled) {
-        if (!GetWindowRect(p.win,&p.normal)) return false;
         // Собственная анимация группы не должна накладываться на переходы DWM.
         BOOL disable=TRUE;
         DwmSetWindowAttribute(p.win,DWMWA_TRANSITIONS_FORCEDISABLED,&disable,sizeof(disable));
@@ -1619,7 +1721,8 @@ extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Up
             return 2;
         }
     }
-    SetProcessDPIAware();
+    auto previous=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (!previous) previous=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
     Panel p{};
     p.updates=updates; p.service=service; p.failedUpdate=failed;
     p.tray.enabled=tray;
@@ -1638,6 +1741,7 @@ extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Up
     DeleteObject(p.field); DeleteObject(p.font); DeleteObject(p.bold); DeleteObject(p.small);
     UnregisterClassW(L"TrayCommanderPanel",GetModuleHandleW(nullptr));
     current=nullptr;
+    if (previous) SetThreadDpiAwarenessContext(previous);
     if (single) CloseHandle(single);
     return ok && p.installing ? 3 : ok;
 }

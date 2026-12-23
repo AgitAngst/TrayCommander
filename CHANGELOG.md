@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.0
+
+- Position the panel and quick grid on the tray button's monitor. Fall back to the cursor when Windows has no button rectangle. Fit the window to the available work area.
+- Recalculate scale, text and layout after DPI and display changes. Preserve text in the editor. Honor Windows high contrast over the selected theme and add an inner focus outline.
+- Allocate tile controls on first use instead of reserving 36 buttons on every opening. Request heap compaction after hiding and allocate extra process path storage only for long paths.
+- Extend Windows 10 coverage with simulated secondary work areas, five scale factors, high contrast and a display change in the running panel.
+
 ## 2.5.0
 
 - Explain exactly what Hide removes and where to manage ordinary tray icons in Windows. Include the route for restoring a tile.
