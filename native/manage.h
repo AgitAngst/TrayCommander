@@ -133,9 +133,9 @@ static void rulesMenu(Panel& p) {
     int n=managerMenu(p,m);
     if (!n) return;
     if (n==17 && !confirmChange(p,tr(L"Удалить правило?",L"Delete rule?"),buf)) return;
-    if (n==18 && !confirmChange(p,tr(L"Скрыть приложение?",L"Hide app?"),
-        tr(L"Плитка исчезнет. Значок в трее скроется только у совместимого приложения с разрешением. Для возврата выберите «Переместить…».",
-           L"The tile will disappear. Only a compatible app with permission can hide its tray icon. Use Move to… to restore the tile."))) return;
+    if (n==18 && !confirmChange(p,tr(L"Убрать плитку из панели?",L"Remove tile from the panel?"),
+        tr(L"Обычный значок останется в трее. Для его настройки откройте «Параметры → Персонализация → Панель задач».\n\nСовместимые приложения могут скрыть значок с вашего разрешения. Вернуть плитку можно через «Правила приложений… → Переместить…».",
+           L"Standard icons stay in the tray. Manage them in Settings → Personalization → Taskbar.\n\nCompatible apps can hide their icon with your permission. Restore the tile via App rules… → Move to…."))) return;
     buf[0]=0;
     if (n==15) {
         int dest=pickItem(p,10,p.group(p.model,9,0,buf,1),tr(L"Куда переместить",L"Move to"));

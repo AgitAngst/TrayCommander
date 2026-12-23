@@ -74,7 +74,7 @@ fn request() -> Option<(usize, u32, u8)> {
     }
     let window = usize::from_le_bytes(buf[0..8].try_into().unwrap());
     let pid = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-    (buf[12] <= 4).then_some((window, pid, buf[12]))
+    (buf[12] <= 7).then_some((window, pid, buf[12]))
 }
 
 #[test]
@@ -112,6 +112,11 @@ fn guardian() {
     input.write_all(&[scenario]).unwrap();
     drop(input);
     let code = child.wait().unwrap().code();
+    if scenario >= 5 {
+        // Контрольный владелец удалит значок сам. Наблюдатель не пишет состояние.
+        assert_eq!(code, Some(0));
+        return;
+    }
     // Возврат нужен и при неожиданном коде завершения.
     let result = state(true);
     assert_eq!(code, Some(if scenario == 0 { 0 } else { 71 }));
@@ -129,7 +134,7 @@ fn guardian() {
 #[ignore = "creates one temporary notification icon on a classic Windows tray"]
 fn own_icon_lifecycle() {
     assert!(windows::build() >= 19045);
-    for scenario in 0..=4 {
+    for scenario in 0..=7 {
         let mut run = Run {
             scenario,
             child: None,

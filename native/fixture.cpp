@@ -28,6 +28,7 @@ static constexpr UINT ICON_ID = 901;
 static constexpr wchar_t GENERATION[]=L"TrayCommander.Fixture.Generation";
 static constexpr wchar_t CHANGED[]=L"TrayCommander.Fixture.Changed";
 static constexpr UINT REPLACE=WM_APP+15;
+static constexpr UINT KEEP_HIDDEN=WM_APP+16;
 static UINT taskbarCreated;
 static unsigned events, registrations;
 static wchar_t testName[96];
@@ -62,6 +63,7 @@ static bool hide(HWND window, bool hidden) {
 
 static LRESULT CALLBACK handler(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == taskbarCreated) return add(window);
+    if (msg==KEEP_HIDDEN && wp==ICON_ID) return hide(window,true);
     if (msg == REPLACE && wp == ICON_ID) {
         auto icon=data(window);
         return Shell_NotifyIconW(NIM_DELETE,&icon) && add(window) && hide(window,true);
@@ -184,6 +186,24 @@ extern "C" int fixture_control(HWND window, DWORD owner, unsigned scenario) {
     if (before < 1 || testIconState()!=1 || generation(window,owner)!=1 ||
         !SetPropW(window,CHANGED,reinterpret_cast<HANDLE>(UINT_PTR(1))) || !hide(window, true)) return 11;
     if (!reached(before, 0)) return 12;
+    if (scenario>=5) {
+        // Без частных свойств владельца сравниваем только доступные внешние признаки.
+        NOTIFYICONIDENTIFIER key{sizeof(key),window,ICON_ID,{}};
+        RECT first{},second{};
+        auto initial=Shell_NotifyIconGetRect(&key,&first);
+        if (scenario!=5) {
+            DWORD_PTR reply=0;
+            if (!SendMessageTimeoutW(window,scenario==6 ? REPLACE : KEEP_HIDDEN,ICON_ID,0,
+                SMTO_ABORTIFHUNG,1500,&reply) || !reply) return 16;
+        }
+        DWORD actual=0;
+        GetWindowThreadProcessId(window,&actual);
+        if (actual!=owner || !reached(before,0)) return 17;
+        auto final=Shell_NotifyIconGetRect(&key,&second);
+        if (initial!=final || (SUCCEEDED(initial) && !EqualRect(&first,&second))) return 18;
+        // Решение по одному снимку неоднозначно. Оставляем тестовый значок владельцу.
+        return 0;
+    }
     if (scenario==4) ExitProcess(71);
     const UINT messages[] = {WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP};
     for (auto msg : messages) {
@@ -218,7 +238,8 @@ static int exercise(HWND window, HANDLE controller, int before, unsigned scenari
     if (!GetExitCodeProcess(controller, &code) || code != 0)
         return 100 + static_cast<int>(code);
     if (events != (scenario>=3 ? 0u : 7u)) return 22;
-    if (scenario==2 || scenario==3) return reached(before+1,0) ? 0 : 23;
+    if (scenario>=5 && registrations!=(scenario==6 ? 2u : 1u)) return 28;
+    if (scenario==2 || scenario==3 || scenario>=5) return reached(before+1,0) ? 0 : 23;
     if (!reached(before + 1, 1)) return 24;
     // Имитируем утрату только своей регистрации, не перезапуская Explorer.
     auto icon = data(window);

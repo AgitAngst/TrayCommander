@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0
+
+- Explain exactly what Hide removes and where to manage ordinary tray icons in Windows. Include the route for restoring a tile.
+- Extend the Windows 10 test fixture with three hidden-icon cases: no further owner action, replacement under the same ID, and an independent hide request by the owner. Compare process, button state, count and notification rectangle without using private generation markers to decide restoration.
+- Keep direct third-party hiding disabled. The tests use a temporary icon and make no Explorer configuration changes.
+
 ## 2.4.0
 
 - Manage app rules from the options menu. Move a tile to a group or the main panel, change launch confirmation, hide a tile or delete its rule. Hidden rules remain editable.
