@@ -1,0 +1,35 @@
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.98.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
+      - name: Select Rust
+        run: rustup override set 1.98.1-x86_64-pc-windows-msvc
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -j 4 -- -D warnings
+      - run: cargo test --locked -j 4
+      - run: cargo build --release --locked -j 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tray-commander-windows-x64
+          path: target/release/tray-commander.exe
+          if-no-files-found: error
