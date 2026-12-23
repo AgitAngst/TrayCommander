@@ -1,0 +1,5 @@
+#include "icons.h"
+
+TC_APP_ICON  ICON "native\\icons\\app.ico"
+TC_DARK_INK  ICON "native\\icons\\dark-ink.ico"
+TC_WHITE_INK ICON "native\\icons\\white-ink.ico"

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Tray Commander · jade</title>
+  <defs><linearGradient id="front" gradientUnits="userSpaceOnUse" x1="416" y1="48" x2="112" y2="832"><stop offset="0.00" stop-color="#51E9AD"/><stop offset="0.33" stop-color="#15C58D"/><stop offset="0.67" stop-color="#008160"/><stop offset="1.00" stop-color="#00564D"/></linearGradient><linearGradient id="back" gradientUnits="userSpaceOnUse" x1="136" y1="672" x2="768" y2="880"><stop offset="0.00" stop-color="#00654E"/><stop offset="0.50" stop-color="#00946B"/><stop offset="1.00" stop-color="#2BD394"/></linearGradient><linearGradient id="tile0" gradientUnits="userSpaceOnUse" x1="432" y1="384" x2="528" y2="640"><stop offset="0.00" stop-color="#55E8B0"/><stop offset="0.50" stop-color="#00A879"/><stop offset="1.00" stop-color="#00705A"/></linearGradient><linearGradient id="tile1" gradientUnits="userSpaceOnUse" x1="752" y1="384" x2="848" y2="640"><stop offset="0.00" stop-color="#55E8B0"/><stop offset="0.50" stop-color="#00A879"/><stop offset="1.00" stop-color="#00705A"/></linearGradient></defs>
+  <path fill="url(#back)" d="M 32 512 A 448 448 0 0 0 780 845 Q 816 812 784 776 L 700 692 Q 672 664 636 690 A 240 240 0 0 1 240 512 Z"/>
+  <path fill="url(#front)" d="M 780 179 A 448 448 0 0 0 176 841 C 64 700 240 660 240 512 A 240 240 0 0 1 636 334 Q 672 360 700 332 L 784 248 Q 816 212 780 179 Z"/>
+  <rect x="384" y="384" width="256" height="256" rx="76" fill="url(#tile0)"/>
+  <rect x="704" y="384" width="256" height="256" rx="76" fill="url(#tile1)"/>
+</svg>

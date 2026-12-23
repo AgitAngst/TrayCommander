@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Tray Commander · dark</title>
+  <defs></defs>
+  <path fill="#FFFFFF" d="M 32 512 A 448 448 0 0 0 780 845 Q 816 812 784 776 L 700 692 Q 672 664 636 690 A 240 240 0 0 1 240 512 Z"/>
+  <path fill="#FFFFFF" d="M 780 179 A 448 448 0 0 0 176 841 C 64 700 240 660 240 512 A 240 240 0 0 1 636 334 Q 672 360 700 332 L 784 248 Q 816 212 780 179 Z"/>
+  <rect x="384" y="384" width="256" height="256" rx="76" fill="#FFFFFF"/>
+  <rect x="704" y="384" width="256" height="256" rx="76" fill="#FFFFFF"/>
+</svg>

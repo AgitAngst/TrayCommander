@@ -6,6 +6,8 @@ if not defined VS exit /b 1
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
 :build
+rc /nologo /fo "%OUT_DIR%\icons.res" native\icons.rc
+if errorlevel 1 exit /b 1
 cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Fo"%OUT_DIR%\probe.obj" native\probe.cpp
 if errorlevel 1 exit /b 1
 cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Gy /Fo"%OUT_DIR%\owners.obj" native\owners.cpp

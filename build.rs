@@ -9,6 +9,7 @@ fn main() {
         .status()
         .expect("MSVC build failed");
     assert!(status.success());
+    println!("cargo:rustc-link-arg-bin=tray-commander={out}\\icons.res");
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=probe");
     // Редкие функции не должны загружать свои библиотеки в простой фоновой панели.

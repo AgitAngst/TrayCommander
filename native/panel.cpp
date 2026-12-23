@@ -525,9 +525,10 @@ static void paint(HDC dc) {
         fill(dc,rect(0,350,344,54),c.face);
         fill(dc,rect(0,349,344,1),c.edge);
     }
-    fill(dc,rect(12,16,18,6),c.accent);
-    fill(dc,rect(12,25,7,6),c.accent);
-    fill(dc,rect(22,25,8,6),c.accent);
+    int mark=p.contrast ? Tray::contrastInk(c.face) : TC_APP_ICON;
+    // Общий ресурс класса окна остаётся в системе до завершения процесса.
+    HICON logo=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(mark));
+    if (logo) DrawIconEx(dc,px(11),px(14),logo,px(20),px(20),0,nullptr,DI_NORMAL);
     text(dc,rect(38,0,133,48),L"Tray Commander",p.bold,c.text);
     text(dc,rect(172,0,46,48),p.version,p.small,c.weak);
     if (p.editing) {
@@ -1558,6 +1559,8 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_DWMCOMPOSITIONCHANGED:
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
+        // Кнопка остаётся в трее и после выгрузки скрытого редактора.
+        p.tray.refreshInk(w);
         if (p.edit) {
             theme();
             if (!p.motionAllowed) finishMotion(p);
@@ -1635,6 +1638,7 @@ static bool run(Panel& p,bool visible) {
     cls.lpfnWndProc=proc;
     cls.style=CS_DROPSHADOW;
     cls.hInstance=GetModuleHandleW(nullptr);
+    cls.hIcon=LoadIconW(cls.hInstance,MAKEINTRESOURCEW(TC_APP_ICON));
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     cls.lpszClassName=L"TrayCommanderPanel";
     if (!RegisterClassW(&cls)) return false;

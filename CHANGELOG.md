@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0
+
+- Embed the jade C and two tiles in the executable at 11 sizes from 16 to 256 px. Use this artwork for the panel window and header, with a monochrome header in contrast themes.
+- Match the main notification icon to the Windows taskbar theme, including when the editor has been unloaded. Keep group numbers, custom icons, collages and event counts unchanged.
+
 ## 2.7.0
 
 - Fix double-click startup: running the EXE without arguments opens the main panel and keeps the app in the tray when dismissed. Running it again brings the resident copy back. `--portable` works on its own, and `--tray` still starts hidden.
