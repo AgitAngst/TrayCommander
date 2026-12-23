@@ -70,8 +70,13 @@ public:
     Entry entries[1024]{};
     unsigned count = 0;
     bool full = false;
+    bool watching = false, changed = false;
 
     HRESULT STDMETHODCALLTYPE Notify(DWORD event, const Item* item) override {
+        if (watching) {
+            changed=true;
+            return S_OK;
+        }
         if (event == NIM_DELETE || !item || !item->path || !*item->path) return S_OK;
         DWORD pid = windowPid(item->window);
         if (!pid) return S_OK;
@@ -98,18 +103,53 @@ public:
     }
 };
 
+#include "catalog11.h"
+extern "C" unsigned probe_build();
 using Emit = void (*)(void*, HWND, UINT, const GUID*, const RECT*, DWORD);
-static ComPtr<Snapshot> capture(const wchar_t* wanted) {
-    const CLSID cls = {0x25DEAD04,0x1EAC,0x4911,{0x9E,0x3A,0xAD,0x0A,0x4A,0xB5,0x60,0xFD}};
+struct Subscription {
     ComPtr<Tray> tray;
-    if (FAILED(CoCreateInstance(cls, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&tray)))) return {};
-    auto snapshot = Make<Snapshot>();
-    ULONG cookie = 0;
-    if (!snapshot) return {};
-    snapshot->wanted=wanted;
-    if (FAILED(tray->RegisterCallback(snapshot.Get(), &cookie))) return {};
-    if (FAILED(tray->UnregisterCallback(cookie)) || snapshot->full) return {};
-    return snapshot;
+    ComPtr<Snapshot> snapshot;
+    ULONG cookie=0;
+    bool active=false;
+    bool start(const wchar_t* wanted) {
+        const CLSID cls = {0x25DEAD04,0x1EAC,0x4911,{0x9E,0x3A,0xAD,0x0A,0x4A,0xB5,0x60,0xFD}};
+        if (FAILED(CoCreateInstance(cls,nullptr,CLSCTX_LOCAL_SERVER,IID_PPV_ARGS(&tray)))) return false;
+        snapshot=Make<Snapshot>();
+        if (!snapshot) return false;
+        snapshot->wanted=wanted;
+        if (FAILED(tray->RegisterCallback(snapshot.Get(),&cookie))) return false;
+        active=true;
+        return !snapshot->full;
+    }
+    bool close() {
+        if (!active) return false;
+        active=false;
+        return SUCCEEDED(tray->UnregisterCallback(cookie)) && !snapshot->full && !snapshot->changed;
+    }
+    ~Subscription(){if (active) close();}
+};
+static ComPtr<Snapshot> captureCom(const wchar_t* wanted) {
+    Subscription sub;
+    if (!sub.start(wanted) || !sub.close()) return {};
+    return sub.snapshot;
+}
+static ComPtr<Snapshot> capture(const wchar_t* wanted) {
+    auto base=captureCom(wanted);
+    if (probe_build()<22000) return base;
+    HKEY root=nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,L"Control Panel\\NotifyIconSettings",0,KEY_READ,&root)!=ERROR_SUCCESS)
+        return base;
+    auto result=base ? base : Make<Snapshot>();
+    if (!result) {RegCloseKey(root);return {};}
+    unsigned before=result->count;
+    result->wanted=wanted;
+    bool ok=catalog11::collect(*result.Get(),root);
+    RegCloseKey(root);
+    if (!ok) {
+        result->count=before;
+        return base;
+    }
+    return result;
 }
 static bool readOwners(void* ctx, Emit emit) {
     auto snapshot=capture(nullptr);

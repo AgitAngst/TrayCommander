@@ -16,7 +16,7 @@ The **From tray** section lists detected apps automatically. Drag a tile onto a 
 
 **Drag from tray:** open the panel, press Ctrl+T and drag a visible icon by the clock onto the panel, a group heading or the visible Tray Commander icon. Esc cancels. Dropping on the manager keeps the current group and requests hiding when supported. Physical drag behavior and Windows 11 still need verification.
 
-**Cooperative hiding:** only an app integrating `native/owner_visibility.h` with `enableTransfer()` can automatically hide its own icon. Click its tile to request restoration. In **••• → Settings… → Groups → Hide completely**, automatic hiding is on by default for these apps. **Hide rules and drops until exit** enables legacy `hide` rules and individual drop requests. The app restores its icon if the manager exits or stops responding. For standard apps use **Windows overflow → Windows taskbar settings…** and move them manually.
+**Cooperative hiding:** only an app integrating `native/owner_visibility.h` with `enableTransfer()` can automatically hide its own icon. Click its tile to request restoration. In **••• → Settings… → Groups → Hide completely**, automatic hiding is on by default for these apps. **Hide rules and drops until exit** enables legacy `hide` rules and individual drop requests. The app restores its icon if the manager exits or stops responding. For standard apps use **Windows taskbar settings…** in either mode and move them manually.
 
 In `--tray`, open **••• → Settings… → Groups** to enable group hover (250, 500 or 900 ms). Click-only is the default.
 

@@ -29,7 +29,8 @@ class Owner {
             icon.MouseDown += (s,e) => Log("down:" + e.Button + ":" + e.Clicks);
             icon.DoubleClick += (s,e) => Log("double");
             menu.Items.Add("Test");
-            menu.Opened += (s,e) => { Log("menu"); menu.BeginInvoke(new Action(() => menu.Close())); };
+            menu.Opened += (s,e) => { Log("menu"); File.WriteAllText("popup", menu.Handle.ToInt64().ToString()); };
+            menu.Closed += (s,e) => File.Delete("popup");
             icon.ContextMenuStrip = menu;
             icon.Visible = true;
             if (args.Length != 0) {
@@ -106,6 +107,11 @@ def check(exe, folder, xaml=False):
                     user.ScreenToClient(win, ct.byref(pt))
                     xy = pt.x | (pt.y << 16)
                     for action in ("drag", "left", "double", "right"):
+                        label = ct.create_unicode_buffer(260)
+                        user.GetWindowTextW(tile, label, len(label))
+                        if not user.IsWindowVisible(tile) or "owner.exe" not in label.value.lower():
+                            raise RuntimeError(f"Test tile unavailable: {group=} {action=} {process.poll()=}")
+                        started = time.monotonic()
                         events.unlink(missing_ok=True)
                         right = action == "right"
                         for n in range(2 if action == "double" else 1):
@@ -113,6 +119,20 @@ def check(exe, folder, xaml=False):
                             if action == "drag":
                                 post(win, 0x200, 1, xy + 20)
                             post(win, 0x205 if right else 0x202, 0, xy)
+                        if right and not duplicate:
+                            popup = folder / "popup"
+                            try:
+                                wait_for(lambda: popup.exists() and popup.stat().st_size)
+                            except RuntimeError:
+                                print("menu timeout",group, process.poll(),user.IsWindowVisible(win),
+                                      events.read_text() if events.exists() else "no events")
+                                raise
+                            menu = int(popup.read_text())
+                            assert owner(menu) == target.pid
+                            print("app_menu_ms", round(1000*(time.monotonic()-started)),
+                                  "foreground", owner(user.GetForegroundWindow()) == target.pid)
+                            assert user.PostMessageW(menu, 0x100, 27, 0)
+                            wait_for(lambda: not popup.exists())
                         # Первый запуск процесса может занять всё отведённое ему время.
                         time.sleep(user.GetDoubleClickTime() / 1000 + .85)
                         if not duplicate and action != "drag" and not (xaml and action == "double"):

@@ -81,6 +81,7 @@ def check(root, exe, shot=None):
         assert not user.IsWindowVisible(user.GetDlgItem(w, 118))
         click(28)
         assert placement.read_text() == "full" and user.IsWindowVisible(user.GetDlgItem(w, 118))
+        assert user.IsWindowVisible(user.GetDlgItem(w, 120)) and "Standard apps" in label(82)
         click(30)
         assert (root / "tray-commander.collect-hide").read_text() == "off"
         click(30)

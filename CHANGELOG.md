@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.1
+
+- Supplement the Windows 11 tray catalog with read-only notification settings. Require a matching running executable, window and shell-confirmed icon ID. Ignore stale history and duplicate registrations. Tested with a temporary catalog and a live icon on Windows 10; Windows 11 still needs validation.
+- Keep one Windows 10 tray subscription across both right-click checks instead of reading the icon history twice. Abort on intervening notifications. Batch classic toolbar enumeration and query roles only for matching buttons.
+- Allow the verified application to take foreground focus when opening its context menu. Disable animation for Tray Commander’s own tray menu and end it on deactivation. Exercise Escape against real test menus.
+- Expose Windows taskbar settings in both placement modes and explain why standard apps require manual overflow placement. Automatic hiding still requires explicit support from the application.
+
 ## 3.1.0
 
 - Add a single-use Ctrl+T drag mode for visible notification icons. Drop onto the panel or a group heading to save a rule. Drop onto the manager to preserve the current group and request cooperative hiding. Escape, lost capture and a 15-second timeout cancel the gesture.

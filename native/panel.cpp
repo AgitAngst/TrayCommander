@@ -1535,7 +1535,7 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
         GetCursorPos(&pt);
         p.menu=true;
         SetForegroundWindow(p.win);
-        int n=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,
+        int n=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON|TPM_NOANIMATION,
             pt.x,pt.y,0,p.win,nullptr);
         DestroyMenu(m);
         p.menu=false;
@@ -1653,6 +1653,10 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         if (p.tray.enabled) { hideTray(p); return 0; }
         break;
     case WM_ACTIVATE:
+        if (LOWORD(wp)==WA_INACTIVE && p.menu) {
+            GUITHREADINFO info{sizeof(info)};
+            if (GetGUIThreadInfo(GetCurrentThreadId(),&info) && info.hwndMenuOwner==w) EndMenu();
+        }
         if (LOWORD(wp)==WA_INACTIVE && p.transfer) cancelTransfer(p);
         if (LOWORD(wp)!=WA_INACTIVE && p.material && p.edit && !p.flyout) {
             backdrop(p);

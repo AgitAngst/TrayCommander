@@ -26,16 +26,21 @@ static bool button(HWND bar,Target& out,bool checkHot) {
         SendMessageW(bar,TB_BUTTONCOUNT,0,0)!=count) return false;
     long found=-1;
     RECT bounds{};
-    for (long i=0;i<count;++i) {
-        VARIANT id{},role{};
-        long got=0;
-        if (AccessibleChildren(acc.Get(),i,1,&id,&got)!=S_OK || got!=1 || id.vt!=VT_I4) {
-            VariantClear(&id);
-            return false;
+    // Перечисляем за один вызов MSAA, роль запрашиваем только у совпавших кнопок.
+    struct Children {
+        VARIANT* ids;
+        long size;
+        ~Children() {
+            if (!ids) return;
+            for (long i=0;i<size;++i) VariantClear(ids+i);
+            HeapFree(GetProcessHeap(),0,ids);
         }
-        bool push=acc->get_accRole(id,&role)==S_OK && role.vt==VT_I4 && role.lVal==ROLE_SYSTEM_PUSHBUTTON;
-        VariantClear(&role);
-        if (!push) continue;
+    } children{static_cast<VARIANT*>(HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(VARIANT)*count)),count};
+    long got=0;
+    if (!children.ids || AccessibleChildren(acc.Get(),0,count,children.ids,&got)!=S_OK || got!=count) return false;
+    for (long i=0;i<count;++i) {
+        VARIANT id=children.ids[i],role{};
+        if (id.vt!=VT_I4) return false;
         long x=0,y=0,w=0,h=0;
         if (acc->accLocation(&x,&y,&w,&h,id)!=S_OK || w<=0 || h<=0 ||
             x>LONG_MAX-w || y>LONG_MAX-h) continue;
@@ -49,6 +54,9 @@ static bool button(HWND bar,Target& out,bool checkHot) {
             SysFreeString(name);
             if (!same) continue;
         }
+        bool push=acc->get_accRole(id,&role)==S_OK && role.vt==VT_I4 && role.lVal==ROLE_SYSTEM_PUSHBUTTON;
+        VariantClear(&role);
+        if (!push) continue;
         if (found!=-1 || id.lVal!=i+1) return false;
         if (checkHot) {
             VARIANT state{};
@@ -67,8 +75,10 @@ static bool button(HWND bar,Target& out,bool checkHot) {
     return true;
 }
 
-static bool registration(const wchar_t* path,Target& out) {
-    auto snapshot=capture(path);
+static bool registration(const wchar_t* path,Target& out,Snapshot* live=nullptr) {
+    ComPtr<Snapshot> snapshot;
+    if (live) snapshot=live;
+    else snapshot=capture(path);
     if (!snapshot) return false;
     const Entry* app=nullptr;
     for (unsigned i=0;i<snapshot->count;++i) {
@@ -99,8 +109,8 @@ static HWND classicMain(HWND shell) {
     return childOf(childOf(childOf(shell,L"TrayNotifyWnd"),L"SysPager"),L"ToolbarWindow32");
 }
 
-static bool resolveClick(const wchar_t* path,Target& out,bool checkHot) {
-    if (!registration(path,out)) return false;
+static bool resolveClick(const wchar_t* path,Target& out,bool checkHot,Snapshot* live) {
+    if (!registration(path,out,live)) return false;
     HWND main=classicMain(FindWindowW(L"Shell_TrayWnd",nullptr));
     HWND overflow=childOf(FindWindowW(L"NotifyIconOverflowWindow",nullptr),L"ToolbarWindow32");
     if (out.located && IsWindowVisible(main) && button(main,out,checkHot)) return true;
@@ -142,6 +152,7 @@ static int xamlClick(const wchar_t* path,int action) {
     if (!first) return 2;
     auto second=resolveXaml(api.Get(),path,b);
     if (!second || !unchanged(a,b)) return 3;
+    if (action==3) AllowSetForegroundWindow(b.app.pid);
     return xaml::dispatch(api.Get(),first,second,b.shell,b.index==1,b.rect,action) ? 0 : 4;
 }
 
@@ -152,7 +163,14 @@ extern "C" int tray_click(const wchar_t* path,int action) {
     if (probe_build()>=22000 && !IsWindowVisible(classicMain(FindWindowW(L"Shell_TrayWnd",nullptr))))
         return xamlClick(path,action);
     Target a{},b{};
-    if (!resolveClick(path,a,false)) return 2;
+    // Для ПКМ оставляем подписку открытой между двумя проверками кнопки:
+    // повторная загрузка всей истории трея задерживала появление меню.
+    Subscription sub;
+    if (action==3 && probe_build()<22000) {
+        if (!sub.start(path)) return 2;
+        sub.snapshot->watching=true;
+    }
+    if (!resolveClick(path,a,false,sub.snapshot.Get())) return 2;
     // Временно выбираем кнопку без перемещения курсора и без захвата фокуса.
     auto old=SendMessageW(a.bar,TB_SETHOTITEM,a.index,0);
     struct Restore {
@@ -164,7 +182,8 @@ extern "C" int tray_click(const wchar_t* path,int action) {
                 SendMessageW(target.bar,TB_SETHOTITEM,previous,0);
         }
     } restore{a,old};
-    if (!resolveClick(path,b,true) || !unchanged(a,b) || SendMessageW(a.bar,TB_GETHOTITEM,0,0)!=a.index) return 3;
+    if (!resolveClick(path,b,true,sub.snapshot.Get()) || (sub.active && !sub.close()) ||
+        !unchanged(a,b) || SendMessageW(a.bar,TB_GETHOTITEM,0,0)!=a.index) return 3;
     DWORD_PTR result{};
     // Пробел — одиночное действие, Enter — полный двойной щелчок.
     if (action==1) {
@@ -175,6 +194,8 @@ extern "C" int tray_click(const wchar_t* path,int action) {
         SendMessageW(a.bar,WM_KEYUP,VK_SPACE,0xc0390001);
         return 0;
     }
+    // Владелец меню должен получить Esc и уведомление о щелчке мимо.
+    if (action==3) AllowSetForegroundWindow(b.app.pid);
     UINT msg=action==2 ? WM_KEYDOWN : WM_CONTEXTMENU;
     WPARAM key=action==2 ? VK_RETURN : reinterpret_cast<WPARAM>(a.bar);
     LPARAM flags=action==2 ? 0x1c0001 : -1;

@@ -69,6 +69,24 @@ def check(exe):
                                    "check for unrelated tray changes")
 
         registrations(4)
+        for index in (1, 2, 1):
+            def popup():
+                h = None
+                while True:
+                    h = user.FindWindowExW(None, h, "#32768", None)
+                    if not h or (owner(h) == proc.pid and user.IsWindowVisible(h)):
+                        return h
+            start = time.monotonic()
+            assert user.PostMessageW(w, CALLBACK, 0, (index << 16) | 0x7b)
+            while not popup() and time.monotonic() - start < 2:
+                time.sleep(.005)
+            assert popup(), "Tray menu did not open"
+            print("menu_ms", round(1000 * (time.monotonic() - start)))
+            if index == 2:
+                post(0x6, 0)  # WM_ACTIVATE / WA_INACTIVE
+            else:
+                post(0x100, 27)
+            assert not popup() and not user.IsWindowVisible(w), "Tray menu did not close"
         # Удаляем только регистрации созданной здесь демо-копии.
         class Icon(ct.Structure):
             _fields_ = [("size", wt.DWORD), ("window", wt.HWND), ("id", wt.UINT),
