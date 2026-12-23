@@ -81,6 +81,11 @@ pub(super) extern "C" fn setting(ctx: *mut c_void, key: i32, value: i32) -> i32 
         4 => preference(&path.with_extension("accent"), &["off", "on"], value),
         5 => preference(&path.with_extension("material"), &["off", "on"], value),
         6 => Ok(i32::from(location(true).as_ref() == Ok(path))),
+        7 => preference(
+            &path.with_extension("placement"),
+            &["full", "overflow"],
+            value,
+        ),
         1 => preference(&path.with_extension("events"), &["off", "on"], value),
         0 => preference(
             &path.with_extension("hover"),

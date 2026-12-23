@@ -12,9 +12,9 @@ An experimental Windows x64 notification area panel by **AgitAngst**. Organize a
 
 **Double-click `tray-commander.exe` to open the panel.** Press Esc or click outside to keep it running in the tray. Double-click the EXE again to reopen it. Right-click the tray button and choose **Exit** to quit. Use `--tray` for a hidden start or `--portable` to keep settings beside the EXE.
 
-In `--panel` or `--tray`, open **••• → Add from tray…**, choose an app and a destination, then verify the full path. Create groups with **+ Group** first if needed.
+The **From tray** section lists detected apps automatically. Drag a tile onto a group to save it, or choose **+ Add EXE** to add a local executable without launching it. Use **••• → Add from tray…** for manual selection. System paths, ambiguous registrations and apps already covered by rules are excluded from automatic collection. Detection depends on the Windows shell and may fail on Windows 11.
 
-**Cooperative hiding:** only an app that integrates `native/owner_visibility.h` can hide its own icon under a `hide` rule. Enable **Allow hiding until exit** in **••• → Settings… → Groups**. The app restores its icon if the manager exits or stops responding. For other apps use **Windows taskbar settings…**. Tray Commander does not change third-party registrations directly.
+**Cooperative hiding:** only an app that integrates `native/owner_visibility.h` can hide its own icon under a `hide` rule. Enable **Allow hiding until exit** in **••• → Settings… → Groups → Hide completely**. The app restores its icon if the manager exits or stops responding. For other apps use **Windows overflow → Windows taskbar settings…** and move them manually. Automatic collection leaves original registrations intact.
 
 In `--tray`, open **••• → Settings… → Groups** to enable group hover (250, 500 or 900 ms). Click-only is the default.
 

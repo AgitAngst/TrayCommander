@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0
+
+- Collect verified tray applications in the background on startup and refresh the From tray section approximately every five seconds. Honor existing profile rules and exclude the current executable, Windows directory and ambiguous owners.
+- Keep discovered tiles temporary. Drag a tile onto a group or the panel header to save it. Discovery alone never writes a rule or authorizes launching an application.
+- Add a direct local EXE picker to the panel, including the empty state. Distinguish unavailable, empty, filtered and ambiguous catalog results.
+- Remember the choice between manual Windows overflow settings and cooperative hiding. Selecting overflow revokes session permission to hide. Automatic movement of third-party registrations and dragging directly from the Windows notification area are not included.
+
 ## 2.9.0
 
 - Move preferences into one Settings window with General, Groups, Notifications and Updates tabs. Keep app and profile actions directly in the panel menu. Remember the selected tab for the current session.

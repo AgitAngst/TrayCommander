@@ -279,6 +279,7 @@ mod tests {
             click: None,
             approved: BTreeSet::new(),
             picker: Default::default(),
+            live: Default::default(),
             events: events::Tracker::default(),
             demo: true,
         }

@@ -69,6 +69,8 @@ struct Panel {
     bool watching,changed,unavailable;
     UINT visibilityQuery;
     bool allowHide,scanning;
+    bool overflow,collecting;
+    wchar_t catalogStatus;
     States states;
     Launch launch;
     int pending, pressed;
@@ -483,6 +485,11 @@ static void refresh(int action=0,size_t index=0,bool paging=false) {
     SetWindowTextW(child(Mode),p.folders ? tr(L"Секции",L"Sections") : tr(L"Папки",L"Folders"));
     p.tray.count=0;
     p.update(p.model,action,index,p.query,len,p.en,emit);
+    if (!p.demo && !p.searching) {
+        place(child(Save),p.used ? 216 : 84,p.used ? 362 : 211,p.used ? (p.lines>6 ? 36 : 116) : 176,30);
+        SetWindowTextW(child(Save),p.used && p.lines>6 ? L"EXE" : tr(L"+ Добавить EXE",L"+ Add EXE"));
+        ShowWindow(child(Save),SW_SHOWNA);
+    } else ShowWindow(child(Save),SW_HIDE);
     updateApps(p);
     if (p.mode>=0) {
         AppendMenuW(p.profiles,MF_SEPARATOR,0,nullptr);
@@ -502,6 +509,34 @@ static void refresh(int action=0,size_t index=0,bool paging=false) {
         SetFocus(p.searching ? p.edit : child(Mode));
     p.busy=false;
     RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+}
+static void collectTray(Panel& p) {
+    if (p.demo || p.busy || p.editing || p.menu || p.drag || p.sending || p.pending ||
+        p.pressed || p.scanning || p.flyout || p.prefs) return;
+    wchar_t status=0;
+    if (!p.collecting) {
+        p.collecting=p.group(p.model,38,0,&status,1)==1;
+        if (p.collecting) {SetTimer(p.win,16,200,nullptr);return;}
+        status=5;
+    }
+    int changed=p.collecting ? p.group(p.model,39,0,&status,1) : 0;
+    if (changed==-2) return;
+    p.collecting=false;
+    SetTimer(p.win,16,5000,nullptr);
+    if (changed>0 || status!=p.catalogStatus) {
+        p.catalogStatus=status;
+        if (p.edit && IsWindowVisible(p.win)) refresh();
+    }
+}
+static const wchar_t* catalogHint(const Panel& p) {
+    switch(p.catalogStatus) {
+    case 1:return tr(L"Нет подтверждённых значков",L"No verified tray icons");
+    case 2:return tr(L"Часть приложений недоступна",L"Some apps are unavailable");
+    case 3:return tr(L"Нет сторонних значков",L"No third-party icons");
+    case 4:return tr(L"Пропущены EXE с несколькими значками",L"Skipped apps with multiple icons");
+    case 5:return tr(L"Не удалось прочитать трей",L"Could not read the tray");
+    default:return tr(L"Нет приложений",L"No apps");
+    }
 }
 static RECT rect(int x,int y,int w,int h) { return {px(x),px(y),px(x+w),px(y+h)}; }
 static void fill(HDC dc,RECT r,COLORREF color) {
@@ -577,7 +612,7 @@ static void paintContent(HDC dc,bool transparent) {
     }
     if (!p.used) {
         text(dc,rect(12,171,320,36),*p.query ? tr(L"Совпадений нет",L"No matches") :
-            tr(L"••• → Добавить из трея…",L"••• → Add from tray…"),p.font,c.weak,DT_CENTER);
+            catalogHint(p),p.font,c.weak,DT_CENTER);
     }
     wchar_t name[512]{};
     int id=p.hover ? p.hover : GetDlgCtrlID(GetFocus());
@@ -598,16 +633,18 @@ static void paintContent(HDC dc,bool transparent) {
                 tr(L"Поменять местами",L"Swap positions");
         }
     }
-    text(dc,rect(12,326,320,22),p.accepting ? tr(L"Перетащите EXE или ярлык · Esc — отмена",L"Drop an EXE or shortcut · Esc to cancel") :
+    text(dc,rect(12,326,p.lines>6 && IsWindowVisible(child(Save)) ? 248 : 320,22),p.accepting ? tr(L"Перетащите EXE или ярлык · Esc — отмена",L"Drop an EXE or shortcut · Esc to cancel") :
         p.drag ? hint : *name ? name : *p.status ? p.status :
         p.available ? tr(L"Доступно обновление · ••• → Настройки",L"Update available · ••• → Settings") :
         p.updateStatus<0 ? tr(L"Ошибка обновления · ••• → Настройки",L"Update failed · ••• → Settings") :
+        p.used && p.catalogStatus>=2 && p.catalogStatus!=3 ? catalogHint(p) :
         (p.demo ? tr(L"Демо · вымышленные приложения",L"Demo · fictional apps") :
         tr(L"Серый значок — запустить приложение",L"Click a gray icon to launch the app")),p.small,c.weak);
     wchar_t info[64];
     if (p.lines>6) swprintf_s(info,L"%d / %d",p.page+1,(p.lines+5)/6);
     else wcscpy_s(info,tr(L"Ввод для поиска",L"Type to search"));
-    text(dc,rect(214,350,p.lines>6 ? 36 : 118,54),info,p.small,c.weak,DT_RIGHT);
+    if (!IsWindowVisible(child(Save))) text(dc,rect(214,350,p.lines>6 ? 36 : 118,54),info,p.small,c.weak,DT_RIGHT);
+    else if (p.lines>6) text(dc,rect(264,326,68,22),info,p.small,c.weak,DT_RIGHT);
 }
 // GDI не задаёт альфа-канал текста. DWM получает прозрачные промежутки и непрозрачные подписи.
 static void glassPixels(DWORD* bits,size_t count) {
@@ -933,8 +970,16 @@ static void choose(bool options) {
     }
 }
 static void applyOption(Panel& p,int n) {
+        if (n==27 || n==28) {
+            if (p.setting(p.model,7,n==27)<0) notice(tr(L"Не удалось сохранить выбор.",L"Could not save placement."));
+            else {
+                p.overflow=n==27;
+                if (p.overflow) p.allowHide=false;
+            }
+            return;
+        }
         if (n>=40) {integrationCommand(p,n);return;}
-        if (n==18) {
+        if (n==18 && !p.overflow) {
             if (!p.visibilityQuery) notice(tr(L"Скрытие недоступно. Перезапустите программу.",L"Hiding unavailable. Restart the app."),MB_ICONWARNING);
             else p.allowHide=!p.allowHide;
             return;
@@ -1020,6 +1065,7 @@ static void editGroup(int action,int id=0) {
         if (p.group(p.model,0,p.editingRow,p.original,257)<0) return;
     }
     p.editing=action;
+    place(child(Save),208,246,120,30);
     p.status[0]=0;
     for (int i=1;i<First+Slots;++i) ShowWindow(child(i),SW_HIDE);
     if (action!=4) {
@@ -1162,6 +1208,7 @@ static void command(int id) {
         if (id==Save || id==Cancel) endEdit(id==Save);
         return;
     }
+    if (id==Save && !p.demo && !p.searching && !p.menu && !p.scanning && !p.drag && !p.sending) {chooseExe(p);return;}
     if (id==Add) {editGroup(1);return;}
     if (id==Options || id==Profile) choose(id==Options);
     else if (id==Mode) { p.folders=!p.folders; p.page=0; p.tray.opened=0; refresh(2); }
@@ -1524,6 +1571,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==16) {collectTray(p);return 0;}
         if (msg==WM_TIMER && wp==15) {clearMessage(p);return 0;}
         if (msg==WM_TIMER && wp==14) {effectFrame(p);return 0;}
         if (msg==WM_TIMER && wp==12) {finishScan(p);return 0;}
@@ -1701,6 +1749,7 @@ static bool run(Panel& p,bool visible) {
         DragAcceptFiles(p.win,TRUE);
         p.accent=p.setting(p.model,4,-1)==1;
         p.material=p.setting(p.model,5,-1)==1;
+        p.overflow=p.setting(p.model,7,-1)==1;
     }
     if (!p.tray.enabled) {
         scalePanel(p);
@@ -1749,6 +1798,10 @@ static bool run(Panel& p,bool visible) {
         if (!p.demo) SetTimer(p.win,8,2000,nullptr);
         SetForegroundWindow(p.win);
         SetFocus(child(Mode));
+    }
+    if (!p.demo) {
+        SetTimer(p.win,16,5000,nullptr);
+        collectTray(p);
     }
     MSG m{};
     int result;

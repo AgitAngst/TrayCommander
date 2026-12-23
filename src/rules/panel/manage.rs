@@ -265,6 +265,7 @@ fn profile_lifecycle() {
         click: None,
         approved: Default::default(),
         picker: Default::default(),
+        live: Default::default(),
     };
     assert!(rewrite(&mut p, 22, 0, "").is_err());
     rewrite(&mut p, 20, 0, "Work").unwrap();
@@ -302,6 +303,8 @@ pub(super) fn command(p: &mut Panel, action: i32, i: usize, buf: &mut [u16]) -> 
     }
     let profile = &p.config.profiles[p.selected];
     match action {
+        38 => p.live.start(),
+        39 => p.live.finish(buf),
         30..=32 => {
             let end = buf.iter().position(|v| *v == 0).unwrap_or(buf.len());
             let Ok(value) = String::from_utf16(&buf[..end]) else {

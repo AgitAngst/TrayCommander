@@ -75,6 +75,12 @@ def check(root, exe, shot=None):
         click(45)
         click(42)
         click(61)
+        click(27)
+        placement = root / "tray-commander.placement"
+        assert placement.read_text() == "overflow" and "manual" in label(82)
+        assert not user.IsWindowVisible(user.GetDlgItem(w, 118))
+        click(28)
+        assert placement.read_text() == "full" and user.IsWindowVisible(user.GetDlgItem(w, 118))
         click(15)
         assert label(82)
         if shot:

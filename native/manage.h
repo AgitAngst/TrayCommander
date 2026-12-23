@@ -46,6 +46,22 @@ static void savedRule(Panel& p,int result) {
     refresh(4,0);
     restoreTray();
 }
+static void chooseExe(Panel& p) {
+    wchar_t path[1025]{},buf[1]{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize=sizeof(dialog);
+    dialog.hwndOwner=p.win;
+    dialog.lpstrFile=path;
+    dialog.nMaxFile=ARRAYSIZE(path);
+    dialog.lpstrFilter=L"EXE (*.exe)\0*.exe\0";
+    dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
+    p.menu=true;
+    BOOL chosen=GetOpenFileNameW(&dialog);
+    p.menu=false;
+    if (!chosen) return;
+    if (p.group(p.model,9,0,buf,1)>0) savedRule(p,p.group(p.model,32,0,path,ARRAYSIZE(path)));
+    p.group(p.model,12,0,buf,1);
+}
 static void addItem(Panel& p,int count) {
     if (count<1) {
         notice(count ? tr(L"Не удалось прочитать трей. Повторите позже.",L"Cannot read tray. Try again later.") :

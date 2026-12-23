@@ -3,6 +3,7 @@
 // Окно настроек живёт в потоке панели, со своим масштабом и шрифтом.
 static int spx(int v) {return MulDiv(v,current->prefsDpi,96);}
 static bool selectedOption(const Panel& p,int n) {
+    if (n==27 || n==28) return n==(p.overflow ? 27 : 28);
     if (n>=60) return n==60+p.tab;
     if (n<=3) return n==p.theme+1;
     if (n<=5) return n==4+p.en;
@@ -86,8 +87,15 @@ static void syncSettings(Panel& p) {
         for (int i=0;i<4;++i) item(11+i,18+i*107,185,103,32,delay[i]);
         if (!p.demo) {
             toggle(43,234,tr(L"Группы: Ctrl+Alt+Shift+1…9",L"Groups: Ctrl+Alt+Shift+1…9"),p.hotkeys);
-            toggle(18,277,tr(L"Разрешить скрытие до выхода",L"Allow hiding until exit"),p.allowHide,19);
-            item(20,18,320,424,32,tr(L"Значки панели задач Windows…",L"Windows taskbar settings…"));
+            item(27,18,277,210,32,tr(L"Под стрелкой Windows",L"Windows overflow"));
+            item(28,232,277,210,32,tr(L"Скрывать полностью",L"Hide completely"));
+            if (p.overflow) {
+                item(20,18,320,424,32,tr(L"Значки панели задач Windows…",L"Windows taskbar settings…"));
+                hint=tr(L"Выберите в Windows, какие значки оставить у часов. Перенос под стрелку выполняется вручную.",L"Choose which icons stay by the clock in Windows. Moving to overflow is manual.");
+            } else {
+                toggle(18,320,tr(L"Разрешить скрытие до выхода",L"Allow hiding until exit"),p.allowHide,19);
+                hint=tr(L"Только для совместимых приложений с правилом hide. Остальные значки остаются на месте.",L"Only supported apps with a hide rule can hide their icons. Other icons stay in place.");
+            }
         }
     } else if (p.tab==2) {
         if (p.demo) hint=tr(L"В демо счётчики недоступны.",L"Counters are unavailable in the demo.");

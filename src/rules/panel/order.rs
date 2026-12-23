@@ -2,6 +2,18 @@ use super::*;
 
 impl Panel {
     fn move_app(&mut self, from: usize, to: usize, zone: i32) -> Result<bool> {
+        if let Some(Item::Live(app)) = self.rows.get(from) {
+            let dest = match self.rows.get(to) {
+                Some(Item::Heading(path, ..)) => path.join("/"),
+                Some(Item::App(i)) => match &self.config.profiles[self.selected].rules[*i].place {
+                    Place::Group(path) => path.join("/"),
+                    _ => String::new(),
+                },
+                None if to == usize::MAX => String::new(),
+                _ => return Ok(false),
+            };
+            return manage::add(self, &app.clone(), &dest);
+        }
         let Some(Item::App(src)) = self.rows.get(from) else {
             return Ok(false);
         };
@@ -119,6 +131,7 @@ mod tests {
             click: None,
             approved: BTreeSet::new(),
             picker: Default::default(),
+            live: Default::default(),
             events: events::Tracker::default(),
             demo: true,
         }

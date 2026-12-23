@@ -1,4 +1,5 @@
 use super::*;
+mod collection;
 mod events;
 mod groups;
 mod launch;
@@ -43,6 +44,7 @@ enum Item {
     Back,
     Heading(Vec<String>, usize, bool),
     App(usize),
+    Live(String),
 }
 
 impl View {
@@ -117,7 +119,7 @@ impl View {
                     self.folded.insert(path.clone());
                 }
             }
-            Item::App(_) => {}
+            Item::App(_) | Item::Live(_) => {}
         }
     }
 }
@@ -129,6 +131,7 @@ fn app_name(rule: &Rule) -> &str {
 struct Panel {
     undo: Option<String>,
     picker: manage::Picker,
+    live: collection::Collection,
     events: events::Tracker,
     source: String,
     file: Option<PathBuf>,
@@ -324,6 +327,10 @@ extern "C" fn update(
     }
     let profile = &panel.config.profiles[panel.selected];
     panel.rows = panel.view.rows(profile, &query);
+    if panel.view.path.is_empty() || !query.is_empty() {
+        panel.live.append(&mut panel.rows, profile, &query);
+    }
+    let mut live_heading = false;
     for (i, row) in panel.rows.iter().enumerate() {
         match row {
             Item::Back => {
@@ -353,6 +360,17 @@ extern "C" fn update(
                     i,
                     wide(&format!("{arrow}   {name}    {count}")).as_ptr(),
                 );
+            }
+            Item::Live(path) => {
+                if !live_heading {
+                    emit(
+                        4,
+                        usize::MAX - 1,
+                        wide(if en { "From tray" } else { "Из трея" }).as_ptr(),
+                    );
+                    live_heading = true;
+                }
+                emit(3, i, wide(path).as_ptr());
             }
             Item::App(n) => {
                 let rule = &profile.rules[*n];
@@ -390,10 +408,13 @@ extern "C" fn click(ctx: *mut c_void, index: usize, action: i32, flyout: bool) -
     if panel.demo || panel.click.is_some() || !(1..=3).contains(&action) {
         return -1;
     }
-    let Some(rule) = panel.app(index, flyout) else {
+    let path = if !flyout && let Some(Item::Live(path)) = panel.rows.get(index) {
+        path.clone()
+    } else if let Some(rule) = panel.app(index, flyout) {
+        rule.app.clone()
+    } else {
         return -1;
     };
-    let path = rule.app.clone();
     panel.click = std::thread::Builder::new()
         .spawn(move || crate::owners::forward(path, action as u8))
         .ok();
@@ -455,6 +476,7 @@ pub fn show(portable: bool, demo: bool, tray: bool, visible: bool) -> Result<()>
     let mut panel = Panel {
         undo: None,
         picker: Default::default(),
+        live: Default::default(),
         file,
         source,
         roots: roots(&config.profiles[selected]),
@@ -524,6 +546,7 @@ fn tray_targets() {
     let mut panel = Panel {
         undo: None,
         picker: Default::default(),
+        live: Default::default(),
         file: None,
         source: DEMO.to_owned(),
         roots: roots(&config.profiles[0]),
