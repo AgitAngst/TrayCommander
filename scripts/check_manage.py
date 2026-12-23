@@ -8,7 +8,17 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-from check_clicks import SOURCE, CREATE, user, find, owner, wait_for
+from check_clicks import SOURCE, CREATE, user, find, owner, wait_for as wait_until
+
+
+def wait_for(test):
+    # Во время атомарной замены TSV Windows может кратковременно отказать в чтении.
+    def ready():
+        try:
+            return test()
+        except PermissionError:
+            return False
+    wait_until(ready)
 
 user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user.SendMessageW.restype = wt.LPARAM
@@ -42,8 +52,13 @@ def run(exe, root):
             time.sleep(.08)
 
         def popup(cls):
-            h = user.FindWindowExW(None, None, cls, None)
-            return h if h and owner(h) == panel.pid and user.IsWindowVisible(h) else None
+            if panel.poll() is not None:
+                raise RuntimeError(f"Panel exited: {panel.returncode}")
+            h = None
+            while True:
+                h = user.FindWindowExW(None, h, cls, None)
+                if not h or (owner(h) == panel.pid and user.IsWindowVisible(h)):
+                    return h
 
         def choose(item):
             wait_for(lambda: popup("#32768"))
@@ -89,6 +104,23 @@ def run(exe, root):
                 choose("000test.exe")
             choose(action)
 
+        original = file.read_bytes()
+        options(22, 30)
+        edit = user.GetDlgItem(win, 3)
+        wait_for(lambda: user.IsWindowVisible(edit))
+        text = ct.create_unicode_buffer("Example")
+        user.SendMessageW(edit, 12, 0, ct.addressof(text))
+        post(0x111, 8)
+        wait_for(lambda: "\tremember\tExample" in file.read_text())
+        assert file.with_suffix(".tsv.bak").read_bytes() == original
+        post(0x111, 2)
+        choose(40)
+        wait_for(lambda: file.read_bytes() == original)
+        options(22, 36)
+        wait_for(lambda: popup("#32770"))
+        post(0x111, 1, popup("#32770"))
+        assert not (root / "events").exists()
+        print("alias=ok undo=ok backup=ok diagnosis=ok")
         options(22, 16)
         wait_for(lambda: "\tlaunch" in file.read_text())
         options(22, 15)
@@ -101,6 +133,7 @@ def run(exe, root):
             text = ct.create_unicode_buffer(name)
             user.SendMessageW(edit, 12, 0, ct.addressof(text))
             post(0x111, 8)
+            wait_for(lambda: not user.IsWindowVisible(edit))
             wait_for(lambda: f"profile\t{name}\t-" in file.read_text())
         options(23, 25)
         wait_for(lambda: "select\tOffice" in file.read_text())

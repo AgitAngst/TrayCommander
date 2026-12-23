@@ -74,7 +74,12 @@ impl View {
             let Some(tail) = path.strip_prefix(start) else {
                 continue;
             };
-            if !app_name(rule).contains(&query) {
+            if !app_name(rule).contains(&query)
+                && !rule
+                    .alias
+                    .as_ref()
+                    .is_some_and(|s| s.to_lowercase().contains(&query))
+            {
                 continue;
             }
             let mut group = &mut root;
@@ -122,6 +127,7 @@ fn app_name(rule: &Rule) -> &str {
 }
 
 struct Panel {
+    undo: Option<String>,
     picker: manage::Picker,
     events: events::Tracker,
     source: String,
@@ -215,6 +221,7 @@ unsafe extern "C" {
         version: *const u16,
         demo: bool,
         tray: bool,
+        visible: bool,
     ) -> i32;
 }
 
@@ -267,6 +274,11 @@ extern "C" fn update(
                     && path.first() == Some(root)
                 {
                     emit(7, n, wide(&rule.app).as_ptr());
+                    if action == 6
+                        && let Some(alias) = &rule.alias
+                    {
+                        emit(9, n, wide(alias).as_ptr());
+                    }
                 }
             }
         }
@@ -342,7 +354,13 @@ extern "C" fn update(
                     wide(&format!("{arrow}   {name}    {count}")).as_ptr(),
                 );
             }
-            Item::App(n) => emit(3, i, wide(&profile.rules[*n].app).as_ptr()),
+            Item::App(n) => {
+                let rule = &profile.rules[*n];
+                emit(3, i, wide(&rule.app).as_ptr());
+                if let Some(alias) = &rule.alias {
+                    emit(9, i, wide(alias).as_ptr());
+                }
+            }
         }
     }
 }
@@ -414,7 +432,7 @@ extern "C" fn detect(ctx: *mut c_void) -> i32 {
     detect_profile(&panel.config).map_or(-1, |i| i as i32)
 }
 
-pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
+pub fn show(portable: bool, demo: bool, tray: bool, visible: bool) -> Result<()> {
     let file = if demo {
         None
     } else {
@@ -435,6 +453,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         .or_else(|| detect_profile(&config))
         .ok_or("processes")?;
     let mut panel = Panel {
+        undo: None,
         picker: Default::default(),
         file,
         source,
@@ -471,6 +490,7 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
                 version.as_ptr(),
                 demo,
                 tray,
+                visible,
             )
         } {
             1 => return Ok(()),
@@ -502,6 +522,7 @@ fn trigger_priority_and_manual_override() {
 fn tray_targets() {
     let config = parse(DEMO).unwrap();
     let mut panel = Panel {
+        undo: None,
         picker: Default::default(),
         file: None,
         source: DEMO.to_owned(),

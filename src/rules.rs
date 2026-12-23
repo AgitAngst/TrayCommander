@@ -21,6 +21,7 @@ enum Place {
 }
 
 struct Rule {
+    alias: Option<String>,
     app: String,
     place: Place,
     launch: bool,
@@ -166,7 +167,12 @@ fn parse(text: &str) -> Result<Config> {
                     return Err("duplicate");
                 }
             }
-            ["app", path, place, closed] => {
+            ["app", path, place, closed, ..] => {
+                let alias = match &fields[4..] {
+                    [] => None,
+                    [name] if label(name) => Some(name.to_string()),
+                    _ => return Err("name"),
+                };
                 let profile = profiles.last_mut().ok_or("profile")?;
                 let app = executable(path)?;
                 if !apps.insert(app.clone()) {
@@ -185,7 +191,12 @@ fn parse(text: &str) -> Result<Config> {
                     "remember" => false,
                     _ => return Err("closed"),
                 };
-                profile.rules.push(Rule { app, place, launch });
+                profile.rules.push(Rule {
+                    app,
+                    place,
+                    launch,
+                    alias,
+                });
             }
             _ => return Err("syntax"),
         }
@@ -363,6 +374,12 @@ pub fn transfer(portable: bool, import: bool, path: &Path) -> Result<()> {
         let text = read(path, false)?;
         parse(&text)?;
         fs::create_dir_all(current.parent().ok_or("location")?).map_err(|_| "directory")?;
+        if current.try_exists().map_err(|_| "read")? {
+            let previous = read(&current, false)?;
+            if previous != text && parse(&previous).is_ok() {
+                save(&current.with_added_extension("bak"), &previous, true)?;
+            }
+        }
         save(&current, &text, true)
     } else {
         save(path, &read(&current, true)?, false)

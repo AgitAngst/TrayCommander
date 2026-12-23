@@ -29,9 +29,10 @@ impl Panel {
             if let Some(parent) = file.parent() {
                 fs::create_dir_all(parent).map_err(|_| "directory")?;
             }
+            save(&file.with_added_extension("bak"), &self.source, true)?;
             save(file, &next, true)?;
         }
-        self.source = next;
+        self.undo = Some(std::mem::replace(&mut self.source, next));
         self.events = events::Tracker::default();
         self.config = config;
         self.roots = roots(&self.config.profiles[self.selected]);
@@ -172,7 +173,8 @@ impl Panel {
                     declared |= new == target;
                     next.push_str(&format!("group\t{}{ending}", new.join("/")));
                 }
-                ["app", app, place, policy] if place.starts_with("group:") => {
+                ["app", app, place, ..] if place.starts_with("group:") => {
+                    let policy = fields[3..].join("\t");
                     let new = rewrite(&group_path(&place[6..])?);
                     next.push_str(&format!(
                         "app\t{app}\t{}\t{policy}{ending}",
@@ -266,6 +268,7 @@ mod tests {
     fn panel() -> Panel {
         let config = parse(DEMO).unwrap();
         Panel {
+            undo: None,
             source: DEMO.into(),
             file: None,
             config,
@@ -348,6 +351,9 @@ mod tests {
         let row = find_root(&mut p);
         assert!(p.change_group(4, row, "").unwrap());
         assert_eq!(read(&file, false).unwrap(), DEFAULT);
+        let backup = file.with_added_extension("bak");
+        assert!(read(&backup, false).unwrap().contains("group\tNew"));
+        fs::remove_file(backup).unwrap();
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
     }

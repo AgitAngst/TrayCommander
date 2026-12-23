@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.7.0
+
+- Fix double-click startup: running the EXE without arguments opens the main panel and keeps the app in the tray when dismissed. Running it again brings the resident copy back. `--portable` works on its own, and `--tray` still starts hidden.
+- Start without a console window, preserve redirected diagnostic output and show a visible error if normal startup fails.
+
+- Add optional Windows accent and Acrylic panel background, a system drop shadow, and short hover, press and tile movement transitions. Respect contrast themes and reduced motion.
+- Add opt-in group hotkeys and per-user startup. Preserve portable mode and leave another copy's startup entry intact.
+- Accept a local EXE or an argument-free shortcut from Explorer after destination and path confirmation. Never launch a dropped file.
+- Add searchable application names as an optional fifth TSV field. Clear custom names before downgrading.
+- Check file availability and tray registration counts on demand, flag possible moves and allow confirmed path changes with launch approval reset.
+- Undo the last saved rule edit in the current session and keep one backup of the previous valid configuration beside the TSV.
+
 ## 2.6.0
 
 - Position the panel and quick grid on the tray button's monitor. Fall back to the cursor when Windows has no button rectangle. Fit the window to the available work area.

@@ -10,6 +10,8 @@ An experimental Windows x64 notification area panel by **AgitAngst**. Organize a
 
 ## Try it
 
+**Double-click `tray-commander.exe` to open the panel.** Press Esc or click outside to keep it running in the tray. Double-click the EXE again to reopen it. Right-click the tray button and choose **Exit** to quit. Use `--tray` for a hidden start or `--portable` to keep settings beside the EXE.
+
 In `--panel` or `--tray`, open **••• → Add from tray…**, choose an app and a destination, then verify the full path. Create groups with **+ Group** first if needed.
 
 **Cooperative hiding:** only an app that integrates `native/owner_visibility.h` can hide its own icon under a `hide` rule. Enable **Allow hiding until exit** in **•••**. The app restores its icon if the manager exits or stops responding. For other apps use **Windows taskbar settings…**. Tray Commander does not change third-party registrations directly.

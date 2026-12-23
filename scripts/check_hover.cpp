@@ -5,12 +5,43 @@
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <cassert>
+#include <cwchar>
 #pragma comment(lib,"advapi32.lib")
 static POINT pointer{510,510};
 static BOOL position(POINT* pt) {*pt=pointer;return TRUE;}
 static HRESULT anchor(const NOTIFYICONIDENTIFIER*,RECT* r) {*r={500,500,530,530};return S_OK;}
 static UINT testDpi=96;
 static bool contrast=false;
+static unsigned keys=0;
+static int conflict=0;
+static BOOL registerKey(HWND,int id,UINT mods,UINT vk) {
+    assert(mods==(MOD_CONTROL|MOD_SHIFT|MOD_ALT|MOD_NOREPEAT) && vk==UINT('0'+id));
+    if (id==conflict) return FALSE;
+    keys|=1u<<id;
+    return TRUE;
+}
+static BOOL unregisterKey(HWND,int id) {keys&=~(1u<<id);return TRUE;}
+#define RegisterHotKey registerKey
+#define UnregisterHotKey unregisterKey
+// Перехватываем только обращения к автозапуску, системную тему читаем как обычно.
+static wchar_t runValue[300]{};
+static LSTATUS readValue(HKEY root,LPCWSTR key,LPCWSTR name,DWORD flags,LPDWORD type,void* data,LPDWORD bytes) {
+    if (wcscmp(name,L"TrayCommander")) return RegGetValueW(root,key,name,flags,type,data,bytes);
+    assert(root==HKEY_CURRENT_USER && wcsstr(key,L"\\CurrentVersion\\Run"));
+    if (!runValue[0]) return ERROR_FILE_NOT_FOUND;
+    assert(*bytes>=sizeof(runValue));
+    memcpy(data,runValue,sizeof(runValue));
+    return ERROR_SUCCESS;
+}
+static LSTATUS setValue(HKEY,LPCWSTR,LPCWSTR,DWORD type,const void* data,DWORD bytes) {
+    assert(type==REG_SZ && bytes<=sizeof(runValue));
+    memcpy(runValue,data,bytes);
+    return ERROR_SUCCESS;
+}
+static LSTATUS removeValue(HKEY,LPCWSTR,LPCWSTR) {runValue[0]=0;return ERROR_SUCCESS;}
+#define RegGetValueW readValue
+#define RegSetKeyValueW setValue
+#define RegDeleteKeyValueW removeValue
 static HRESULT monitorDpi(HMONITOR,MONITOR_DPI_TYPE,UINT* x,UINT* y) {
     *x=*y=testDpi;
     return S_OK;
@@ -48,6 +79,39 @@ int main() {
     p.win=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"Test",WS_POPUP,0,0,320,400,
         nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     assert(p.win);
+    p.setting=[](void*,int key,int){return key==6 ? 1 : 0;};
+    assert(startup(p)==0 && startup(p,true)==1 && startup(p)==1);
+    assert(runValue[0]==L'"' && wcsstr(runValue,L"\" --portable --tray"));
+    assert(startup(p,true)==0 && !runValue[0]);
+    wcscpy_s(runValue,L"other");
+    assert(startup(p,true)==-1 && !wcscmp(runValue,L"other"));
+    conflict=5;
+    assert(!hotkeys(p,true) && !keys && !p.hotkeys);
+    conflict=0;
+    assert(hotkeys(p,true) && keys==1022 && p.hotkeys);
+    assert(hotkeys(p,false) && !keys);
+    wchar_t exe[1025]{};
+    assert(GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)) && dropTarget(exe));
+    assert(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
+    IShellLinkW* link=nullptr;
+    IPersistFile* file=nullptr;
+    assert(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link))));
+    assert(SUCCEEDED(link->SetPath(exe)));
+    assert(SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file))));
+    wchar_t shortcut[1025]{},path[1025]{};
+    swprintf_s(shortcut,L"%s.%lu.lnk",exe,GetCurrentProcessId());
+    assert(GetFileAttributesW(shortcut)==INVALID_FILE_ATTRIBUTES);
+    assert(SUCCEEDED(file->Save(shortcut,TRUE)));
+    wcscpy_s(path,shortcut);
+    assert(dropTarget(path) && !_wcsicmp(path,exe));
+    assert(SUCCEEDED(link->SetArguments(L"--demo")));
+    assert(SUCCEEDED(file->Save(shortcut,TRUE)));
+    wcscpy_s(path,shortcut);
+    assert(!dropTarget(path));
+    file->Release();
+    link->Release();
+    CoUninitialize();
+    assert(DeleteFileW(shortcut));
     p.dpi=96;
     assert(fitDpi({-1920,0,0,1080},192)==192);
     assert(fitDpi({0,0,800,630},192)==144);

@@ -1,13 +1,40 @@
+#![windows_subsystem = "windows"]
+
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 use tray_commander::{AREAS, probe, windows};
 
+unsafe extern "system" {
+    fn AttachConsole(pid: u32) -> i32;
+    fn GetStdHandle(kind: u32) -> isize;
+    fn startup_error(reason: *const u16);
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let portable = args.first().is_some_and(|s| s == "--portable");
     let command = &args[usize::from(portable)..];
+    if command.is_empty() {
+        if let Err(reason) = tray_commander::rules::panel::show(portable, false, true, true) {
+            let text: Vec<_> = reason.encode_utf16().chain([0]).collect();
+            // SAFETY: строка с завершающим нулём действует до закрытия сообщения.
+            unsafe { startup_error(text.as_ptr()) };
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+    // В Проводнике не создаём консоль. Для команд сохраняем перенаправленные каналы.
+    // SAFETY: запрашиваем стандартные дескрипторы только текущего процесса.
+    unsafe {
+        if command[0] != "--worker"
+            && GetStdHandle(-11i32 as u32) == 0
+            && GetStdHandle(-12i32 as u32) == 0
+        {
+            AttachConsole(u32::MAX);
+        }
+    }
     let tray = command.first().is_some_and(|s| s == "--tray");
     match command {
         [worker, task] if worker == "--worker" && task == "click" => {
@@ -18,7 +45,7 @@ fn main() -> ExitCode {
                 || (tray && command.len() == 2 && command[1] == "--demo") =>
         {
             let demo = command.last().is_some_and(|s| s == "--demo");
-            if let Err(reason) = tray_commander::rules::panel::show(portable, demo, tray) {
+            if let Err(reason) = tray_commander::rules::panel::show(portable, demo, tray, false) {
                 eprintln!("Panel error: {reason}");
                 return ExitCode::FAILURE;
             }

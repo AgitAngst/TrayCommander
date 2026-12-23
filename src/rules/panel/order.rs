@@ -108,6 +108,7 @@ mod tests {
         let config = parse(&source).unwrap();
         let view = View::default();
         Panel {
+            undo: None,
             rows: view.rows(&config.profiles[0], ""),
             roots: roots(&config.profiles[0]),
             config,

@@ -4,6 +4,9 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellscalingapi.h>
+#include <shobjidl.h>
+#pragma comment(lib,"ole32.lib")
+#pragma comment(lib,"uuid.lib")
 #pragma comment(lib,"shcore.lib")
 #undef small
 #include <cwchar>
@@ -75,7 +78,11 @@ struct Panel {
     Slot slots[Slots];
     bool flyout;
     RECT work, anchor;
-    bool contrast;
+    bool contrast, accent, material, glass, hotkeys, diagnosing, motionAllowed, accepting;
+    DWORD hoverStart, pulseStart, slideStart;
+    int pulse;
+    struct Slide { POINT start,end; bool moving; } slides[Slots];
+    uint64_t identity[Slots];
     HICON icons[Slots];
     BYTE closed[Slots];
     size_t nameLength[Slots];
@@ -91,6 +98,7 @@ static thread_local Panel* current;
 static int px(int n) { return MulDiv(n,current->dpi,96); }
 static const wchar_t* tr(const wchar_t* ru,const wchar_t* en) { return current->en ? en : ru; }
 static HWND child(int id) { return GetDlgItem(current->win,id); }
+#include "effects.h"
 static Colors systemColors() {
     auto bg=GetSysColor(COLOR_WINDOW), fg=GetSysColor(COLOR_WINDOWTEXT);
     return {bg,bg,bg,bg,fg,fg,GetSysColor(COLOR_HIGHLIGHT),fg};
@@ -106,6 +114,7 @@ static void theme() {
     p.contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) &&
         (hc.dwFlags&HCF_HIGHCONTRASTON);
     if (p.contrast) p.colors=systemColors();
+    appearance(p);
     if (p.field) DeleteObject(p.field);
     p.field=CreateSolidBrush(p.colors.face);
 }
@@ -150,6 +159,10 @@ static void place(HWND h,int x,int y,int w,int height) {
     MoveWindow(h,px(x),px(y),px(x+w)-px(x),px(y+height)-px(y),FALSE);
 }
 static void appIcon(Panel& p,int row,const wchar_t* path) {
+    // Ключ только для сопоставления кадров анимации.
+    uint64_t key=1;
+    for (auto s=path;*s;++s) key=key*131+*s;
+    p.identity[row]=key;
     auto name=wcsrchr(path,L'\\')+1;
     wcsncpy_s(p.labels[row],name,_TRUNCATE);
     p.nameLength[row]=wcslen(p.labels[row]);
@@ -198,6 +211,15 @@ static HWND tile(Panel& p,int row) {
 }
 static void emit(int kind,size_t index,const wchar_t* text) {
     auto& p=*current;
+    if (kind==9) {
+        int row=p.used-1;
+        if (row>=0 && p.slots[row].index==index) {
+            wcsncpy_s(p.labels[row],text,_TRUNCATE);
+            p.nameLength[row]=wcslen(p.labels[row]);
+            SetWindowTextW(child(First+row),p.labels[row]);
+        }
+        return;
+    }
     if (kind==116) {p.unavailable=index!=0;return;}
     if (kind>=100 && kind<116) {
         auto& count=p.tray.events[kind-99];
@@ -365,6 +387,8 @@ static void releaseControls(Panel& p) {
     p.busy=false;
 }
 static void hideTray(Panel& p) {
+    p.accepting=false;
+    stopEffects(p);
     stopHover(p);
     KillTimer(p.win,8);
     cancelClick(p);
@@ -409,6 +433,7 @@ static void restoreEditor(Panel& p) {
 static void refresh(int action=0,size_t index=0,bool paging=false) {
     auto& p=*current;
     if (p.busy || p.editing) return;
+    stopEffects(p);
     cancelClick(p);
     if (p.pressed) ReleaseCapture();
     if (p.drag && !paging) ReleaseCapture();
@@ -486,7 +511,15 @@ static void paint(HDC dc) {
         if (!p.used) text(dc,rect(4,2,200,36),tr(L"В группе нет приложений",L"No apps in this group"),p.font,c.weak,DT_CENTER);
         return;
     }
-    fill(dc,rect(0,0,344,404),c.bg);
+    fill(dc,rect(0,0,344,404),p.glass ? 0 : c.bg);
+    // Текст GDI рисуется на непрозрачных областях даже при включённом акриле.
+    if (p.glass) {
+        if (p.editing) fill(dc,rect(8,58,328,232),c.bg);
+        else {
+            fill(dc,rect(0,322,344,28),c.bg);
+            if (!p.used) fill(dc,rect(12,171,320,36),c.bg);
+        }
+    }
     fill(dc,rect(0,0,344,48),c.face);
     if (!p.editing) {
         fill(dc,rect(0,350,344,54),c.face);
@@ -498,7 +531,8 @@ static void paint(HDC dc) {
     text(dc,rect(38,0,133,48),L"Tray Commander",p.bold,c.text);
     text(dc,rect(172,0,46,48),p.version,p.small,c.weak);
     if (p.editing) {
-        auto title=p.editing==20 ? tr(L"Новый профиль",L"New profile") :
+        auto title=p.editing==30 ? tr(L"Название приложения",L"App name") :
+            p.editing==20 ? tr(L"Новый профиль",L"New profile") :
             p.editing==21 ? tr(L"Переименовать профиль",L"Rename profile") :
             p.editing==4 ? tr(L"Удалить группу?",L"Delete group?") :
             p.editing==3 ? tr(L"Переименовать группу",L"Rename group") :
@@ -510,7 +544,7 @@ static void paint(HDC dc) {
             text(dc,rect(16,140,312,24),tr(L"Приложения и подгруппы перейдут",L"Apps and subgroups will move"),p.font,c.text);
             text(dc,rect(16,164,312,24),tr(L"на уровень выше.",L"up one level."),p.font,c.text);
         } else {
-            text(dc,rect(16,132,312,24),tr(L"Название",L"Name"),p.small,c.weak);
+            text(dc,rect(16,132,312,24),p.editing==30 ? tr(L"Пусто — имя EXE",L"Leave blank for EXE name") : tr(L"Название",L"Name"),p.small,c.weak);
             fill(dc,rect(16,160,312,32),GetFocus()==p.edit ? c.accent : c.edge);
             fill(dc,rect(17,161,310,30),c.face);
         }
@@ -545,7 +579,8 @@ static void paint(HDC dc) {
                 tr(L"Поменять местами",L"Swap positions");
         }
     }
-    text(dc,rect(12,326,320,22),p.drag ? hint : *name ? name : *p.status ? p.status :
+    text(dc,rect(12,326,320,22),p.accepting ? tr(L"Перетащите EXE или ярлык · Esc — отмена",L"Drop an EXE or shortcut · Esc to cancel") :
+        p.drag ? hint : *name ? name : *p.status ? p.status :
         (p.demo ? tr(L"Демо · вымышленные приложения",L"Demo · fictional apps") :
         tr(L"Серый значок — запустить приложение",L"Click a gray icon to launch the app")),p.small,c.weak);
     wchar_t info[64];
@@ -610,6 +645,10 @@ static void draw(const DRAWITEMSTRUCT& d) {
     fill(dc,r,slot || p.editing ? c.bg : c.face);
     auto bg=(d.itemState&ODS_SELECTED) ? c.edge : p.hover==static_cast<int>(d.CtlID) ? c.raised : app ? c.card : slot ? c.bg : c.raised;
     bool primary=d.CtlID==Save && p.editing!=4;
+    if (p.motionAllowed && p.hover==static_cast<int>(d.CtlID) && p.hoverStart && !(d.itemState&ODS_SELECTED))
+        bg=blend(app ? c.card : slot ? c.bg : c.face,bg,min(100UL,GetTickCount()-p.hoverStart));
+    if (p.pulse==static_cast<int>(d.CtlID))
+        bg=blend(c.edge,bg,min(120UL,GetTickCount()-p.pulseStart)*100/120);
     if (primary) bg=c.accent;
     if (p.contrast) {
         bool highlighted=primary || (d.itemState&ODS_SELECTED) || p.hover==static_cast<int>(d.CtlID);
@@ -793,6 +832,7 @@ static bool watchEvents(Panel& p,bool enabled) {
     return true;
 }
 #include "manage.h"
+#include "integration.h"
 static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
@@ -839,6 +879,7 @@ static void choose(bool options) {
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),22,tr(L"Правила приложений…",L"App rules…"));
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),23,tr(L"Управление профилями…",L"Manage profiles…"));
         }
+        integrationMenu(p,m);
     }
     RECT r{};
     GetWindowRect(child(options ? Options : Profile),&r);
@@ -849,6 +890,7 @@ static void choose(bool options) {
     if (options) DestroyMenu(m);
     if (!n) return;
     if (options) {
+        if (n>=40) {integrationCommand(p,n);return;}
         if (n==21) {startScan(p);return;}
         if (n==22) {rulesMenu(p);return;}
         if (n==23) {profilesMenu(p);return;}
@@ -929,7 +971,10 @@ static void editGroup(int action,int id=0) {
     auto& p=*current;
     if (!p.edit || p.editing || p.busy || p.searching || p.drag) return;
     p.original[0]=0;
-    if (action>=20) {
+    if (action==30) {
+        if (p.group(p.model,35,id,p.original,257)<0) return;
+        p.editingRow=id;
+    } else if (action>=20) {
         if (action==21 && p.group(p.model,19,0,p.original,257)<0) return;
         p.editingRow=0;
     } else if (action!=1) {
@@ -942,12 +987,12 @@ static void editGroup(int action,int id=0) {
     for (int i=1;i<First+Slots;++i) ShowWindow(child(i),SW_HIDE);
     if (action!=4) {
         place(p.edit,24,165,296,22);
-        SetWindowTextW(p.edit,action==3 || action==21 ? p.original : L"");
+        SetWindowTextW(p.edit,action==3 || action==21 || action==30 ? p.original : L"");
         ShowWindow(p.edit,SW_SHOWNA);
         SendMessageW(p.edit,EM_SETSEL,0,-1);
     }
     SetWindowTextW(child(Save),action==4 ? tr(L"Удалить",L"Delete") :
-        action==3 || action==21 ? tr(L"Сохранить",L"Save") : tr(L"Создать",L"Create"));
+        action==3 || action==21 || action==30 ? tr(L"Сохранить",L"Save") : tr(L"Создать",L"Create"));
     SetWindowTextW(child(Cancel),tr(L"Отмена",L"Cancel"));
     ShowWindow(child(Save),SW_SHOWNA);
     ShowWindow(child(Cancel),SW_SHOWNA);
@@ -964,7 +1009,7 @@ static void endEdit(bool save) {
         int result=p.group(p.model,p.editing,p.editingRow,buf,257);
         if (result<0) {
             auto reason=result==-2 ? tr(L"Файл изменён. Перезапустите программу.",L"File changed. Restart Tray Commander.") :
-                p.editing>=20 && result==-4 ? tr(L"Введите другое имя профиля.",L"Choose a different profile name.") :
+                p.editing>=20 && p.editing!=30 && result==-4 ? tr(L"Введите другое имя профиля.",L"Choose a different profile name.") :
                 result==-3 ? tr(L"Группа с таким именем уже есть.",L"A group with this name already exists.") :
                 result==-4 ? tr(L"Введите имя без / и \\ (до 256 байт).",L"Use a name without / or \\ (up to 256 bytes).") :
                 result==-5 ? tr(L"Допустимо до трёх уровней.",L"Only three levels are allowed.") :
@@ -975,7 +1020,7 @@ static void endEdit(bool save) {
             return;
         }
     }
-    if (save && p.editing>=20) profileMode(p);
+    if (save && (p.editing==20 || p.editing==21)) profileMode(p);
     p.editing=0;
     ShowWindow(child(Save),SW_HIDE);
     ShowWindow(child(Cancel),SW_HIDE);
@@ -1120,7 +1165,9 @@ static void moveTile(size_t from,int to,int zone=0) {
             L"Tray Commander",MB_OK|MB_ICONWARNING);
         p.menu=false;
     } else if (result) {
+        TilePositions before(p);
         refresh();
+        before.animate(p);
         if (tile(to)) SetFocus(child(to));
         restoreTray();
     }
@@ -1389,6 +1436,8 @@ static void trayEvent(WPARAM wp,LPARAM lp) {
         if (n==2) DestroyWindow(p.win);
     }
 }
+static constexpr wchar_t residentReady[]=L"TrayCommander.Resident.Ready";
+static constexpr UINT showResident=WM_APP+74;
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     auto& p=*current;
     if (p.visibilityQuery && msg==p.visibilityQuery) {
@@ -1403,6 +1452,20 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case showResident:
+        if (!p.tray.enabled || p.installing || p.busy) return 0;
+        if (p.menu || p.editing || p.drag || p.sending || (IsWindowVisible(w) && !p.flyout))
+            SetForegroundWindow(GetLastActivePopup(w));
+        else openTray(0);
+        return 1;
+    case WM_DROPFILES:
+        dropped(p,reinterpret_cast<HDROP>(wp));
+        return 0;
+    case WM_HOTKEY:
+        if (p.hotkeys && wp>=1 && wp<=9 && wp<=p.tray.count && !p.busy && !p.menu &&
+            !p.drag && !p.editing && !p.sending && !p.scanning)
+            openTray(static_cast<UINT>(wp),true);
+        return 0;
     case WM_POWERBROADCAST:
         if (wp==PBT_APMRESUMEAUTOMATIC && p.tray.enabled) PostMessageW(w,WM_APP+72,0,0);
         return TRUE;
@@ -1424,6 +1487,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==14) {effectFrame(p);return 0;}
         if (msg==WM_TIMER && wp==12) {finishScan(p);return 0;}
         if (msg==WM_TIMER && wp==11) {releaseControls(p);return 0;}
         if (msg==WM_TIMER && wp==10) {
@@ -1466,7 +1530,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         break;
     case WM_ACTIVATE:
         if (LOWORD(wp)!=WA_INACTIVE && p.preview) stopHover(p);
-        if (LOWORD(wp)==WA_INACTIVE && !p.menu && !p.busy && IsWindowVisible(w)) {
+        if (LOWORD(wp)==WA_INACTIVE && !p.accepting && !p.menu && !p.busy && IsWindowVisible(w)) {
             if (p.editing) endEdit(false);
             if (p.tray.enabled) {
                 p.tray.recent=true;
@@ -1490,10 +1554,13 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return reinterpret_cast<LRESULT>(p.field);
     }
     case WM_SYSCOLORCHANGE:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+    case WM_DWMCOMPOSITIONCHANGED:
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
         if (p.edit) {
             theme();
+            if (!p.motionAllowed) finishMotion(p);
             RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
         }
         if (msg!=WM_SETTINGCHANGE || wp!=SPI_SETWORKAREA) break;
@@ -1524,6 +1591,8 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
             InvalidateRect(w,nullptr,FALSE);
         return 0;
     case WM_DESTROY:
+        RemovePropW(w,residentReady);
+        if (p.hotkeys) hotkeys(p,false);
         clearIcons(p);
         p.tray.enabled=false;
         p.tray.clear(w);
@@ -1561,9 +1630,10 @@ static bool prepare(Panel& p) {
     p.busy=false;
     return ok;
 }
-static bool run(Panel& p) {
+static bool run(Panel& p,bool visible) {
     WNDCLASSW cls{};
     cls.lpfnWndProc=proc;
+    cls.style=CS_DROPSHADOW;
     cls.hInstance=GetModuleHandleW(nullptr);
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     cls.lpszClassName=L"TrayCommanderPanel";
@@ -1577,6 +1647,11 @@ static bool run(Panel& p) {
         WS_POPUP|WS_CLIPCHILDREN,work.right-px(352),work.bottom-px(412),px(344),px(404),
         nullptr,nullptr,cls.hInstance,nullptr);
     if (!p.win) return false;
+    if (!p.demo) {
+        DragAcceptFiles(p.win,TRUE);
+        p.accent=p.setting(p.model,4,-1)==1;
+        p.material=p.setting(p.model,5,-1)==1;
+    }
     if (!p.tray.enabled) {
         scalePanel(p);
         if (!prepare(p)) return false;
@@ -1600,8 +1675,12 @@ static bool run(Panel& p) {
         if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;
         p.updateMode=p.service(p.updates,0,p.release);
         p.hoverMode=p.setting(p.model,0,-1);
+        if (!p.demo && p.setting(p.model,3,-1)==1 && !hotkeys(p,true))
+            notice(tr(L"Сочетания групп заняты. Закройте конфликтующее приложение и включите их снова.",
+                L"Group hotkeys are busy. Close the conflicting app and enable them again."),MB_ICONWARNING);
         if (!p.demo && p.setting(p.model,1,-1)==1 && !watchEvents(p,true))
             notice(tr(L"Не удалось включить счётчики.",L"Could not start counters."),MB_ICONWARNING);
+        if (!SetPropW(p.win,residentReady,reinterpret_cast<HANDLE>(UINT_PTR(1)))) return false;
         wchar_t restart[2]{};
         bool restarted=GetEnvironmentVariableW(L"TRAY_COMMANDER_RESTART",restart,2)==1 && restart[0]==L'1';
         if (restarted) {
@@ -1609,6 +1688,7 @@ static bool run(Panel& p) {
             WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),"READY",5,&written,nullptr);
         }
         FreeConsole();
+        if (visible) openTray(0);
         if (p.failedUpdate) notice(tr(L"Обновление не удалось. Работает прежняя версия.",L"Update failed. The previous version is running."),MB_ICONWARNING);
         if (!p.demo && p.updateMode!=3) {
             SetTimer(p.win,4,86400000,nullptr);
@@ -1623,6 +1703,12 @@ static bool run(Panel& p) {
     MSG m{};
     int result;
     while ((result=GetMessageW(&m,nullptr,0,0))>0) {
+        if (p.motionAllowed && GetParent(m.hwnd)==p.win && m.hwnd!=p.edit &&
+                (m.message==WM_LBUTTONDOWN || (m.message==WM_KEYDOWN && m.wParam==VK_SPACE))) {
+            p.pulse=GetDlgCtrlID(m.hwnd);
+            p.pulseStart=GetTickCount();
+            effectFrame(p);
+        }
         if (dragMessage(m)) continue;
         if (m.message==WM_SYSKEYDOWN && (m.lParam&(1L<<29)) &&
                 (m.wParam==VK_UP || m.wParam==VK_DOWN)) {
@@ -1637,6 +1723,8 @@ static bool run(Panel& p) {
             if (id!=p.hover) {
                 if (p.hover) InvalidateRect(child(p.hover),nullptr,FALSE);
                 p.hover=id;
+                p.hoverStart=id && p.motionAllowed ? GetTickCount() : 0;
+                if (p.hoverStart) effectFrame(p);
                 if (id) {
                     TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,m.hwnd,0};
                     TrackMouseEvent(&t);
@@ -1646,6 +1734,11 @@ static bool run(Panel& p) {
             }
         }
         if (m.message==WM_KEYDOWN) {
+            if (p.accepting && m.wParam==VK_ESCAPE) {
+                p.accepting=false;
+                InvalidateRect(p.win,nullptr,FALSE);
+                continue;
+            }
             if (p.flyout) {
                 if (p.used && (m.wParam==VK_UP || m.wParam==VK_DOWN || m.wParam==VK_LEFT || m.wParam==VK_RIGHT)) {
                     int i=GetDlgCtrlID(GetFocus())-First;
@@ -1666,6 +1759,10 @@ static bool run(Panel& p) {
             }
             if (!p.editing && !p.searching) {
                 int id=GetDlgCtrlID(GetFocus());
+                if (GetKeyState(VK_CONTROL)<0 && m.wParam=='Z' && !p.demo) {
+                    if (!(m.lParam&(1L<<30))) undoRules(p);
+                    continue;
+                }
                 if (GetKeyState(VK_CONTROL)<0 && m.wParam=='N') {editGroup(1);continue;}
                 if (heading(id) && (m.wParam==VK_F2 || m.wParam==VK_DELETE)) {
                     editGroup(m.wParam==VK_F2 ? 3 : 4,id);
@@ -1711,13 +1808,41 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,Click click,Setting setting,States states,Launch launch,int mode,const wchar_t* version,bool demo,bool tray) {
+extern "C" void startup_error(const wchar_t* reason) {
+    bool en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
+    wchar_t message[512]{};
+    if (!wcscmp(reason,L"already running"))
+        wcscpy_s(message,en ? L"Tray Commander is already running. Open its tray icon or exit the earlier copy." :
+            L"Tray Commander уже запущен. Откройте его значок в трее или завершите прежнюю копию.");
+    else swprintf_s(message,en ? L"Could not open Tray Commander. Check the settings file and the Windows taskbar.\n\nError: %s" :
+        L"Не удалось открыть Tray Commander. Проверьте файл настроек и панель задач Windows.\n\nОшибка: %s",reason);
+    MessageBoxW(nullptr,message,L"Tray Commander",MB_OK|MB_ICONERROR|MB_SETFOREGROUND);
+}
+static bool activateResident() {
+    // При двух быстрых запусках мьютекс может появиться раньше окна.
+    const auto until=GetTickCount64()+2000;
+    do {
+        HWND w=nullptr;
+        while ((w=FindWindowExW(nullptr,w,L"TrayCommanderPanel",nullptr))) {
+            if (!GetPropW(w,residentReady)) continue;
+            DWORD pid=0;
+            GetWindowThreadProcessId(w,&pid);
+            if (!pid) continue;
+            AllowSetForegroundWindow(pid);
+            return PostMessageW(w,showResident,0,0)!=FALSE;
+        }
+        Sleep(40);
+    } while (GetTickCount64()<until);
+    return false;
+}
+extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,Click click,Setting setting,States states,Launch launch,int mode,const wchar_t* version,bool demo,bool tray,bool visible) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
         if (!single) return 0;
         if (GetLastError()==ERROR_ALREADY_EXISTS) {
             CloseHandle(single);
+            if (visible && activateResident()) return 1;
             return 2;
         }
     }
@@ -1735,7 +1860,7 @@ extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Up
     p.states=states;p.launch=launch;
     p.setting=setting;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
-    bool ok=run(p);
+    bool ok=run(p,visible);
     if (IsWindow(p.win)) DestroyWindow(p.win);
     if (p.profiles) DestroyMenu(p.profiles);
     DeleteObject(p.field); DeleteObject(p.font); DeleteObject(p.bold); DeleteObject(p.small);

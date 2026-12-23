@@ -2,9 +2,66 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Picker {
+    diagnosis: Option<std::thread::JoinHandle<i32>>,
     job: Option<std::thread::JoinHandle<Option<Vec<String>>>>,
     apps: Vec<String>,
     destinations: Vec<String>,
+}
+
+fn diagnose(app: &str) -> i32 {
+    let Some(ids) = crate::owners::catalog() else {
+        return -1;
+    };
+    let mut matches = 0;
+    let mut other = false;
+    let mut unknown = false;
+    for id in ids {
+        if let Some(path) = settings::process_path(id) {
+            let path = path.to_lowercase();
+            if path == app {
+                matches += 1;
+            } else if path.rsplit('\\').next() == app.rsplit('\\').next() {
+                other = true;
+            }
+        } else {
+            unknown = true;
+        }
+    }
+    if !launch::local(app) {
+        return if other { 5 } else { 4 };
+    }
+    match matches {
+        0 if unknown => 3,
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    }
+}
+
+fn undo(p: &mut Panel) -> Result<bool> {
+    let previous = p.undo.take().ok_or("empty")?;
+    let selected = p.selected;
+    p.selected = 0;
+    match p.persist(previous.clone()) {
+        Ok(ok) => {
+            p.undo = None;
+            p.selected = if selected < p.config.profiles.len() {
+                selected
+            } else {
+                p.config.manual.unwrap_or(0)
+            };
+            p.roots = roots(&p.config.profiles[p.selected]);
+            p.view.path.clear();
+            p.view.folded.clear();
+            p.approved.clear();
+            Ok(ok)
+        }
+        Err(e) => {
+            p.selected = selected;
+            p.undo = Some(previous);
+            Err(e)
+        }
+    }
 }
 
 fn scan() -> Option<Vec<String>> {
@@ -145,6 +202,16 @@ fn rewrite(p: &mut Panel, action: i32, i: usize, value: &str) -> Result<bool> {
                     }
                     17 => continue,
                     18 => fields[2] = "hide",
+                    30 => {
+                        fields.truncate(4);
+                        if !value.is_empty() {
+                            fields.push(value);
+                        }
+                    }
+                    31 => {
+                        fields[1] = value;
+                        fields[3] = "remember";
+                    }
                     _ => {}
                 }
             }
@@ -185,6 +252,7 @@ fn rewrite(p: &mut Panel, action: i32, i: usize, value: &str) -> Result<bool> {
 fn profile_lifecycle() {
     let source = DEFAULT.to_owned();
     let mut p = Panel {
+        undo: None,
         config: parse(&source).unwrap(),
         source,
         file: None,
@@ -209,6 +277,12 @@ fn profile_lifecycle() {
         Some(r"c:\demo\test.exe")
     );
     add(&mut p, r"C:\Demo\A.exe", "").unwrap();
+    rewrite(&mut p, 30, 0, "Тест").unwrap();
+    assert_eq!(p.view.rows(&p.config.profiles[1], "тест").len(), 1);
+    assert!(rewrite(&mut p, 30, 0, "Bad/name").is_err());
+    undo(&mut p).unwrap();
+    assert!(p.config.profiles[1].rules[0].alias.is_none());
+    assert!(undo(&mut p).is_err());
     rewrite(&mut p, 16, 0, "").unwrap();
     rewrite(&mut p, 18, 0, "").unwrap();
     assert!(p.source.contains("\thide\tlaunch"));
@@ -228,6 +302,63 @@ pub(super) fn command(p: &mut Panel, action: i32, i: usize, buf: &mut [u16]) -> 
     }
     let profile = &p.config.profiles[p.selected];
     match action {
+        30..=32 => {
+            let end = buf.iter().position(|v| *v == 0).unwrap_or(buf.len());
+            let Ok(value) = String::from_utf16(&buf[..end]) else {
+                return -1;
+            };
+            if value.chars().any(char::is_control) {
+                return -4;
+            }
+            if action == 30 {
+                return groups::status(rewrite(p, 30, i, value.trim()));
+            }
+            if !executable(&value).is_ok_and(|app| launch::local(&app)) {
+                return -6;
+            }
+            if action == 31 {
+                return groups::status(rewrite(p, 31, i, &value));
+            }
+            let Some(dest) = p.picker.destinations.get(i).cloned() else {
+                return -1;
+            };
+            groups::status(add(p, &value, &dest))
+        }
+        33 => groups::status(undo(p)),
+        34 => i32::from(p.undo.is_some()),
+        35 => {
+            let Some(rule) = profile.rules.get(i) else {
+                return -1;
+            };
+            buf[0] = 0;
+            rule.alias
+                .as_ref()
+                .map_or(0, |name| output(buf, Some(name)))
+        }
+        36 => {
+            let Some(rule) = profile.rules.get(i) else {
+                return -1;
+            };
+            let app = rule.app.clone();
+            p.picker.diagnosis = std::thread::Builder::new()
+                .spawn(move || diagnose(&app))
+                .ok();
+            if p.picker.diagnosis.is_some() { 1 } else { -1 }
+        }
+        37 => {
+            if p.picker
+                .diagnosis
+                .as_ref()
+                .is_some_and(|j| !j.is_finished())
+            {
+                return -2;
+            }
+            p.picker
+                .diagnosis
+                .take()
+                .and_then(|j| j.join().ok())
+                .unwrap_or(-1)
+        }
         13 => profile.rules.len() as i32,
         14 => output(buf, profile.rules.get(i).map(|r| &r.app)),
         19 => output(buf, Some(&profile.name)),

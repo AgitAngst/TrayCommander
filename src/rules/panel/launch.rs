@@ -50,7 +50,7 @@ pub(super) extern "C" fn states(
     }
 }
 
-fn local(path: &str) -> bool {
+pub(super) fn local(path: &str) -> bool {
     unsafe extern "system" {
         fn GetDriveTypeW(root: *const u16) -> u32;
     }
@@ -149,6 +149,7 @@ pub(super) extern "C" fn run(
 #[test]
 fn closed_requires_an_absent_process_and_no_unknown_match() {
     let rule = Rule {
+        alias: None,
         app: r"c:\demo\chat.exe".into(),
         place: Place::Panel,
         launch: true,
