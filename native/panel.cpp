@@ -38,7 +38,12 @@ struct Panel {
     void* updates;
     Service service;
     int updateMode;
-    bool checking, manualCheck, failedUpdate, installing;
+    bool checking, manualCheck, failedUpdate, installing, available, downloading;
+    int updateStatus;
+    HWND prefs;
+    int tab, help, prefsDpi;
+    HFONT prefsFont;
+    wchar_t message[768];
     wchar_t release[48];
     Tray tray;
     GroupImage* building;
@@ -78,7 +83,7 @@ struct Panel {
     Slot slots[Slots];
     bool flyout;
     RECT work, anchor;
-    bool contrast, accent, material, glass, hotkeys, diagnosing, motionAllowed, accepting;
+    bool contrast, accent, material, glass, transparency, hotkeys, diagnosing, motionAllowed, accepting;
     DWORD hoverStart, pulseStart, slideStart;
     int pulse;
     struct Slide { POINT start,end; bool moving; } slides[Slots];
@@ -98,6 +103,9 @@ static thread_local Panel* current;
 static int px(int n) { return MulDiv(n,current->dpi,96); }
 static const wchar_t* tr(const wchar_t* ru,const wchar_t* en) { return current->en ? en : ru; }
 static HWND child(int id) { return GetDlgItem(current->win,id); }
+static void syncSettings(Panel& p);
+static void showSettings(Panel& p);
+static void notice(const wchar_t* message,UINT icon=MB_ICONINFORMATION);
 #include "effects.h"
 static Colors systemColors() {
     auto bg=GetSysColor(COLOR_WINDOW), fg=GetSysColor(COLOR_WINDOWTEXT);
@@ -220,7 +228,13 @@ static void emit(int kind,size_t index,const wchar_t* text) {
         }
         return;
     }
-    if (kind==116) {p.unavailable=index!=0;return;}
+    if (kind==116) {
+        if (p.unavailable!=(index!=0)) {
+            p.unavailable=index!=0;
+            if (p.prefs) PostMessageW(p.prefs,WM_APP+1,0,0);
+        }
+        return;
+    }
     if (kind>=100 && kind<116) {
         auto& count=p.tray.events[kind-99];
         if (count!=index) p.changed=true;
@@ -368,7 +382,7 @@ static void stopHover(Panel& p) {
 }
 static void releaseControls(Panel& p) {
     KillTimer(p.win,11);
-    if (!p.edit || IsWindowVisible(p.win) || p.busy || p.menu || p.editing || p.sending) return;
+    if (!p.edit || p.prefs || IsWindowVisible(p.win) || p.busy || p.menu || p.editing || p.sending) return;
     p.busy=true;
     clearIcons(p);
     for (int i=1;i<First+Slots;++i) DestroyWindow(child(i));
@@ -387,6 +401,9 @@ static void releaseControls(Panel& p) {
     p.busy=false;
 }
 static void hideTray(Panel& p) {
+    if (p.prefs) DestroyWindow(p.prefs);
+    KillTimer(p.win,15);
+    if (auto bar=child(90)) DestroyWindow(bar);
     p.accepting=false;
     stopEffects(p);
     stopHover(p);
@@ -498,7 +515,8 @@ static void text(HDC dc,RECT r,const wchar_t* s,HFONT font,COLORREF color,UINT a
     DrawTextW(dc,s,-1,&r,align|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
     SelectObject(dc,old);
 }
-static void paint(HDC dc) {
+static constexpr COLORREF glassKey=RGB(1,2,3);
+static void paintContent(HDC dc,bool transparent) {
     auto& p=*current;
     auto c=p.colors;
     if (p.flyout) {
@@ -511,9 +529,9 @@ static void paint(HDC dc) {
         if (!p.used) text(dc,rect(4,2,200,36),tr(L"В группе нет приложений",L"No apps in this group"),p.font,c.weak,DT_CENTER);
         return;
     }
-    fill(dc,rect(0,0,344,404),p.glass ? 0 : c.bg);
+    fill(dc,rect(0,0,344,404),transparent ? glassKey : c.bg);
     // Текст GDI рисуется на непрозрачных областях даже при включённом акриле.
-    if (p.glass) {
+    if (transparent) {
         if (p.editing) fill(dc,rect(8,58,328,232),c.bg);
         else {
             fill(dc,rect(0,322,344,28),c.bg);
@@ -582,12 +600,44 @@ static void paint(HDC dc) {
     }
     text(dc,rect(12,326,320,22),p.accepting ? tr(L"Перетащите EXE или ярлык · Esc — отмена",L"Drop an EXE or shortcut · Esc to cancel") :
         p.drag ? hint : *name ? name : *p.status ? p.status :
+        p.available ? tr(L"Доступно обновление · ••• → Настройки",L"Update available · ••• → Settings") :
+        p.updateStatus<0 ? tr(L"Ошибка обновления · ••• → Настройки",L"Update failed · ••• → Settings") :
         (p.demo ? tr(L"Демо · вымышленные приложения",L"Demo · fictional apps") :
         tr(L"Серый значок — запустить приложение",L"Click a gray icon to launch the app")),p.small,c.weak);
     wchar_t info[64];
     if (p.lines>6) swprintf_s(info,L"%d / %d",p.page+1,(p.lines+5)/6);
     else wcscpy_s(info,tr(L"Ввод для поиска",L"Type to search"));
     text(dc,rect(214,350,p.lines>6 ? 36 : 118,54),info,p.small,c.weak,DT_RIGHT);
+}
+// GDI не задаёт альфа-канал текста. DWM получает прозрачные промежутки и непрозрачные подписи.
+static void glassPixels(DWORD* bits,size_t count) {
+    for (size_t i=0;i<count;++i) {
+        DWORD rgb=bits[i]&0xffffff;
+        bits[i]=rgb==0x010203 ? 0 : rgb|0xff000000;
+    }
+}
+static void paint(HDC dc) {
+    auto& p=*current;
+    if (!p.glass || p.flyout) {paintContent(dc,false);return;}
+    RECT clip{};
+    if (GetClipBox(dc,&clip)<=NULLREGION) return;
+    int width=clip.right-clip.left,height=clip.bottom-clip.top;
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),width,-height,1,32,BI_RGB};
+    void* pixels=nullptr;
+    auto mem=CreateCompatibleDC(dc);
+    auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if (mem && bitmap) {
+        auto old=SelectObject(mem,bitmap);
+        SetViewportOrgEx(mem,-clip.left,-clip.top,nullptr);
+        paintContent(mem,true);
+        GdiFlush();
+        glassPixels(static_cast<DWORD*>(pixels),static_cast<size_t>(width)*height);
+        BitBlt(dc,clip.left,clip.top,width,height,mem,clip.left,clip.top,SRCCOPY);
+        SelectObject(mem,old);
+    } else paintContent(dc,false);
+    if (bitmap) DeleteObject(bitmap);
+    if (mem) DeleteDC(mem);
 }
 // Пиктограммы деморежима не требуют загрузки ресурсов из сторонних EXE.
 static const wchar_t* symbol(const wchar_t* name) {
@@ -743,18 +793,13 @@ static void follow(bool requested) {
     if (!requested && (p.mode!=1 || IsWindowVisible(p.win))) return;
     int next=p.detect(p.model);
     if (next<0) {
-        if (requested) {
-            p.menu=true;
-            MessageBoxW(p.win,tr(L"Не удалось проверить приложения. Повторите выбор.",
-                L"Could not check running apps. Try again."),L"Tray Commander",MB_OK|MB_ICONWARNING);
-            p.menu=false;
-        }
+        if (requested) notice(tr(L"Не удалось проверить приложения. Повторите выбор.",
+                L"Could not check running apps. Try again."),MB_ICONWARNING);
         return;
     }
     if (!requested && next==p.selected) return;
     if (requested && !SetTimer(p.win,2,5000,nullptr)) {
-        MessageBoxW(p.win,tr(L"Не удалось включить автоматический выбор.",L"Could not enable automatic selection."),
-            L"Tray Commander",MB_OK|MB_ICONWARNING);
+        notice(tr(L"Не удалось включить автоматический выбор.",L"Could not enable automatic selection."),MB_ICONWARNING);
         return;
     }
     p.mode=1;
@@ -763,27 +808,60 @@ static void follow(bool requested) {
     refresh(1,next);
     restoreTray();
 }
-static void notice(const wchar_t* message,UINT icon=MB_ICONINFORMATION) {
-    auto& p=*current;
-    p.menu=true;
-    MessageBoxW(p.win,message,L"Tray Commander",MB_OK|icon|MB_SETFOREGROUND);
-    p.menu=false;
+static void showMessage(Panel& p) {
+    if (p.prefs || p.flyout || !*p.message || !IsWindowVisible(p.win)) return;
+    auto h=child(90);
+    if (!h) h=CreateWindowExW(0,L"STATIC",nullptr,WS_CHILD|SS_CENTER|SS_NOTIFY|SS_NOPREFIX,
+        0,0,0,0,p.win,reinterpret_cast<HMENU>(90),GetModuleHandleW(nullptr),nullptr);
+    if (!h) return;
+    SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(p.font),FALSE);
+    SetWindowTextW(h,p.message);
+    SetWindowPos(h,HWND_TOP,px(12),px(230),px(320),px(118),SWP_SHOWWINDOW|SWP_NOACTIVATE);
+    SetTimer(p.win,15,8000,nullptr);
 }
-static void updateError(int error) {
-    notice(error==-3 ? tr(L"Ошибка записи. Проверьте права на папку программы и настроек.",L"Cannot save. Check write access to the app and settings folders.") :
-        error==-2 ? tr(L"Не удалось проверить подпись или версию. Обновление отменено.",L"Invalid update signature or version. Update canceled.") :
-        tr(L"Не удалось получить обновление с GitHub. Повторите позже.",L"Could not get the update from GitHub. Try again later."),MB_ICONWARNING);
+static void clearMessage(Panel& p) {
+    KillTimer(p.win,15);
+    if (auto h=child(90)) DestroyWindow(h);
+    if (!p.prefs) p.message[0]=0;
+}
+static void notice(const wchar_t* message,UINT) {
+    auto& p=*current;
+    wcsncpy_s(p.message,message,_TRUNCATE);
+    p.help=0;
+    if (p.prefs) syncSettings(p);
+    else showMessage(p);
+    InvalidateRect(p.win,nullptr,FALSE);
+}
+static void updateState(Panel& p,int status) {
+    p.updateStatus=status;
+    InvalidateRect(p.win,nullptr,FALSE);
+    if (p.prefs) syncSettings(p);
+}
+static void finishUpdate(Panel& p,int status) {
+    KillTimer(p.win,5);
+    p.checking=p.downloading=false;
+    p.available=status==2;
+    if (!p.available) p.service(p.updates,7,p.release);
+    updateState(p,status);
+}
+static void downloadUpdate(Panel& p) {
+    if (!p.available || p.checking) return;
+    int result=SetTimer(p.win,5,300,nullptr) ? p.service(p.updates,6,p.release) : -1;
+    if (result<0) {finishUpdate(p,result);return;}
+    p.available=false;
+    p.downloading=p.checking=true;
+    updateState(p,0);
 }
 static void checkUpdates(bool manual) {
     auto& p=*current;
-    if (p.checking || (!manual && (p.demo || p.updateMode==3))) return;
+    if (p.checking || p.available || (!manual && (p.demo || p.updateMode==3))) return;
     p.manualCheck=manual;
     if (!SetTimer(p.win,5,300,nullptr) || p.service(p.updates,4,p.release)<0) {
-        KillTimer(p.win,5);
-        if (manual) updateError(-1);
+        finishUpdate(p,-1);
         return;
     }
     p.checking=true;
+    updateState(p,0);
 }
 static void updateResult() {
     auto& p=*current;
@@ -791,20 +869,9 @@ static void updateResult() {
     int result=p.service(p.updates,5,p.release);
     if (!result) return;
     if (result==2) {
-        bool install=!p.manualCheck && p.updateMode==2;
-        if (!install) {
-            wchar_t question[320];
-            swprintf_s(question,tr(L"Доступна версия %s. Скачать её и перезапустить Tray Commander?",
-                L"Version %s is available. Download it and restart Tray Commander?"),p.release);
-            p.menu=true;
-            install=MessageBoxW(p.win,question,L"Tray Commander",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION|MB_SETFOREGROUND)==IDYES;
-            p.menu=false;
-        }
-        if (install) {
-            p.manualCheck=true;
-            result=p.service(p.updates,6,p.release);
-            if (!result) return;
-        }
+        finishUpdate(p,2);
+        if (!p.manualCheck && p.updateMode==2) downloadUpdate(p);
+        return;
     } else if (result==3) {
         result=p.service(p.updates,8,p.release);
         if (result==1) {
@@ -812,13 +879,8 @@ static void updateResult() {
             DestroyWindow(p.win);
             return;
         }
-    } else if (result==1 && p.manualCheck) {
-        notice(tr(L"Установлена актуальная версия.",L"Tray Commander is up to date."));
     }
-    KillTimer(p.win,5);
-    p.checking=false;
-    p.service(p.updates,7,p.release);
-    if (result<0 && (p.manualCheck || result!=-1)) updateError(result);
+    finishUpdate(p,result);
 }
 static void readEvents(Panel& p,int action,UINT seen) {
     p.changed=false;
@@ -838,49 +900,15 @@ static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
     if (options) {
-        const wchar_t* names[]={tr(L"Системная",L"System"),tr(L"Тёмная",L"Dark"),tr(L"Светлая",L"Light"),L"Русский",L"English"};
-        for (int i=0;i<5;++i) {
-            if (i==3) AppendMenuW(m,MF_SEPARATOR,0,nullptr);
-            AppendMenuW(m,MF_STRING | ((i==p.theme || i==3+p.en) ? MF_CHECKED : 0),i+1,names[i]);
-        }
-        if (p.tray.enabled) {
-            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
-            const wchar_t* delays[]={tr(L"Группы только по щелчку",L"Click to open groups"),
-                tr(L"Наведение: 250 мс",L"Hover: 250 ms"),tr(L"Наведение: 500 мс",L"Hover: 500 ms"),
-                tr(L"Наведение: 900 мс",L"Hover: 900 ms")};
-            for (int i=0;i<4;++i) AppendMenuW(m,MF_STRING|(p.hoverMode==i ? MF_CHECKED : 0),11+i,delays[i]);
-            AppendMenuW(m,MF_STRING,15,tr(L"ⓘ О наведении",L"ⓘ About hover"));
-            if (!p.demo) {
-                AppendMenuW(m,MF_SEPARATOR,0,nullptr);
-                AppendMenuW(m,MF_STRING|(p.watching ? MF_CHECKED : 0),16,tr(L"Считать события групп",L"Count group events"));
-                AppendMenuW(m,MF_STRING,17,p.unavailable ?
-                    tr(L"ⓘ Уведомления недоступны",L"ⓘ Notifications unavailable") :
-                    tr(L"ⓘ О событиях",L"ⓘ About events"));
-                AppendMenuW(m,MF_SEPARATOR,0,nullptr);
-                AppendMenuW(m,MF_STRING|(p.allowHide ? MF_CHECKED : 0),18,
-                    tr(L"Разрешить скрытие до выхода",L"Allow hiding until exit"));
-                AppendMenuW(m,MF_STRING,19,tr(L"ⓘ О скрытии",L"ⓘ About hiding"));
-                AppendMenuW(m,MF_STRING,20,tr(L"Значки панели задач Windows…",L"Windows taskbar settings…"));
-            }
-            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
-            AppendMenuW(m,MF_STRING|(p.checking ? MF_GRAYED : 0),6,p.checking ?
-                tr(L"Проверка обновлений…",L"Checking for updates…") : tr(L"Проверить обновления",L"Check for updates"));
-            if (!p.demo) {
-                const wchar_t* modes[]={tr(L"Спрашивать перед установкой",L"Ask before installing"),
-                    tr(L"Обновлять автоматически",L"Install automatically"),tr(L"Не проверять автоматически",L"Disable automatic checks")};
-                for (int i=0;i<3;++i) AppendMenuW(m,MF_STRING|(p.updateMode==i+1 ? MF_CHECKED : 0)|
-                    (p.checking ? MF_GRAYED : 0),7+i,modes[i]);
-            }
-            AppendMenuW(m,MF_STRING,10,tr(L"ⓘ Об обновлениях",L"ⓘ About updates"));
-        }
         if (!p.demo) {
-            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),21,p.scanning ?
                 tr(L"Чтение трея…",L"Reading tray…") : tr(L"Добавить из трея…",L"Add from tray…"));
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),22,tr(L"Правила приложений…",L"App rules…"));
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),23,tr(L"Управление профилями…",L"Manage profiles…"));
         }
         integrationMenu(p,m);
+        if (!p.demo) AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(m,MF_STRING,24,tr(L"Настройки…",L"Settings…"));
     }
     RECT r{};
     GetWindowRect(child(options ? Options : Profile),&r);
@@ -895,6 +923,17 @@ static void choose(bool options) {
         if (n==21) {startScan(p);return;}
         if (n==22) {rulesMenu(p);return;}
         if (n==23) {profilesMenu(p);return;}
+        if (n==24) {clearMessage(p);showSettings(p);}
+    } else if (n==automatic) {
+        follow(true);
+    } else {
+        if (p.mode==1) {KillTimer(p.win,2); p.mode=0;}
+        p.page=0; p.tray.opened=0; refresh(1,n-1);
+        restoreTray();
+    }
+}
+static void applyOption(Panel& p,int n) {
+        if (n>=40) {integrationCommand(p,n);return;}
         if (n==18) {
             if (!p.visibilityQuery) notice(tr(L"Скрытие недоступно. Перезапустите программу.",L"Hiding unavailable. Restart the app."),MB_ICONWARNING);
             else p.allowHide=!p.allowHide;
@@ -935,6 +974,8 @@ static void choose(bool options) {
             return;
         }
         if (n==6) {checkUpdates(true);return;}
+        if (n==26) {downloadUpdate(p);return;}
+        if (n==25 && p.available) {finishUpdate(p,0);return;}
         if (n==10) {
             notice(p.demo ? tr(L"В демо доступна только ручная проверка. Установка заменит EXE и перезапустит демо.",
                 L"Demo checks are manual. Installing an update replaces the EXE and restarts the demo.") :
@@ -944,7 +985,7 @@ static void choose(bool options) {
         }
         if (n>=7 && n<=9) {
             int mode=p.service(p.updates,n-6,p.release);
-            if (mode<0) updateError(mode);
+            if (mode<0) notice(tr(L"Не удалось сохранить режим обновления.",L"Could not save update mode."));
             else {
                 p.updateMode=mode;
                 if (mode==3) KillTimer(p.win,4);
@@ -952,18 +993,13 @@ static void choose(bool options) {
             }
             return;
         }
+        if (n<1 || n>5) return;
         if (n<=3) { p.theme=n-1; theme(); }
         else p.en=n==5;
         refresh();
-    } else if (n==automatic) {
-        follow(true);
-        return;
-    } else {
-        if (p.mode==1) {KillTimer(p.win,2); p.mode=0;}
-        p.page=0; p.tray.opened=0; refresh(1,n-1);
-    }
-    if (!options || n>=4) restoreTray();
+        if (n>=4) restoreTray();
 }
+#include "settings.h"
 static bool heading(int id) {
     auto& p=*current;
     return id>=First && id<First+p.used && p.slots[id-First].kind==2;
@@ -1157,14 +1193,12 @@ static void moveTile(size_t from,int to,int zone=0) {
     int result=p.reorder(p.model,from,to==-1 ? SIZE_MAX : p.slots[to-First].index,zone);
     p.busy=false;
     if (result<0) {
-        p.menu=true;
-        MessageBoxW(p.win,result==-2 ?
+        notice(result==-2 ?
             tr(L"Правила изменились. Перезапустите программу, чтобы загрузить их.",
                L"Rules changed. Restart the program to reload them.") :
             tr(L"Не удалось сохранить порядок. Проверьте доступ к файлу правил.",
                L"Could not save the order. Check access to the rules file."),
-            L"Tray Commander",MB_OK|MB_ICONWARNING);
-        p.menu=false;
+            MB_ICONWARNING);
     } else if (result) {
         TilePositions before(p);
         refresh();
@@ -1312,6 +1346,7 @@ static void openTray(UINT index,bool list,bool preview) {
         p.flyout=true;
         p.searching=false;
     } else restoreEditor(p);
+    if (p.material) backdrop(p);
     p.page=0;
     p.tray.recent=false;
     if (p.watching && index) readEvents(p,10,index);
@@ -1320,6 +1355,7 @@ static void openTray(UINT index,bool list,bool preview) {
     p.preview=preview;
     if (preview && !SetTimer(p.win,9,60,nullptr)) {hideTray(p);return;}
     ShowWindow(p.win,preview ? SW_SHOWNOACTIVATE : SW_SHOW);
+    showMessage(p);
     if (!p.demo) SetTimer(p.win,8,2000,nullptr);
     if (preview) return;
     SetForegroundWindow(p.win);
@@ -1488,6 +1524,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==15) {clearMessage(p);return 0;}
         if (msg==WM_TIMER && wp==14) {effectFrame(p);return 0;}
         if (msg==WM_TIMER && wp==12) {finishScan(p);return 0;}
         if (msg==WM_TIMER && wp==11) {releaseControls(p);return 0;}
@@ -1530,8 +1567,12 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         if (p.tray.enabled) { hideTray(p); return 0; }
         break;
     case WM_ACTIVATE:
+        if (LOWORD(wp)!=WA_INACTIVE && p.material && p.edit && !p.flyout) {
+            backdrop(p);
+            InvalidateRect(w,nullptr,FALSE);
+        }
         if (LOWORD(wp)!=WA_INACTIVE && p.preview) stopHover(p);
-        if (LOWORD(wp)==WA_INACTIVE && !p.accepting && !p.menu && !p.busy && IsWindowVisible(w)) {
+        if (LOWORD(wp)==WA_INACTIVE && !p.prefs && !p.accepting && !p.menu && !p.busy && IsWindowVisible(w)) {
             if (p.editing) endEdit(false);
             if (p.tray.enabled) {
                 p.tray.recent=true;
@@ -1548,6 +1589,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_DRAWITEM: draw(*reinterpret_cast<DRAWITEMSTRUCT*>(lp)); return TRUE;
+    case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT: {
         auto dc=reinterpret_cast<HDC>(wp);
         SetTextColor(dc,p.colors.text);
@@ -1563,6 +1605,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         p.tray.refreshInk(w);
         if (p.edit) {
             theme();
+            if (p.prefs) syncSettings(p);
             if (!p.motionAllowed) finishMotion(p);
             RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
         }
@@ -1578,12 +1621,15 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
             finishMotion(p);
             scalePanel(p);
             if (!p.flyout) restoreEditor(p);
+            if (p.material) backdrop(p);
+            showMessage(p);
             refresh();
             RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
         }
         return 0;
     case WM_MOUSEWHEEL: command(GET_WHEEL_DELTA_WPARAM(wp)>0 ? Prev : Next); return 0;
     case WM_COMMAND:
+        if (LOWORD(wp)==90) {clearMessage(p);return 0;}
         if (p.busy) return 0;
         if (LOWORD(wp)==Search) {
             if (p.editing) {p.status[0]=0;InvalidateRect(w,nullptr,FALSE);}
@@ -1693,7 +1739,7 @@ static bool run(Panel& p,bool visible) {
         }
         FreeConsole();
         if (visible) openTray(0);
-        if (p.failedUpdate) notice(tr(L"Обновление не удалось. Работает прежняя версия.",L"Update failed. The previous version is running."),MB_ICONWARNING);
+        if (p.failedUpdate) updateState(p,-4);
         if (!p.demo && p.updateMode!=3) {
             SetTimer(p.win,4,86400000,nullptr);
             if (!restarted && !p.failedUpdate) checkUpdates(false);
@@ -1707,6 +1753,17 @@ static bool run(Panel& p,bool visible) {
     MSG m{};
     int result;
     while ((result=GetMessageW(&m,nullptr,0,0))>0) {
+        if (p.prefs && (m.hwnd==p.prefs || IsChild(p.prefs,m.hwnd))) {
+            if (m.message==WM_KEYDOWN && m.wParam==VK_ESCAPE) DestroyWindow(p.prefs);
+            else if (m.message==WM_KEYDOWN && m.wParam==VK_TAB)
+                SetFocus(GetNextDlgTabItem(p.prefs,GetFocus(),GetKeyState(VK_SHIFT)<0));
+            else if (m.message==WM_KEYDOWN && m.wParam==VK_RETURN && IsChild(p.prefs,GetFocus()))
+                SendMessageW(GetFocus(),BM_CLICK,0,0);
+            else {TranslateMessage(&m);DispatchMessageW(&m);}
+            continue;
+        }
+        if (child(90) && (m.message==WM_LBUTTONDOWN || m.message==WM_KEYDOWN) && m.hwnd!=child(90))
+            clearMessage(p);
         if (p.motionAllowed && GetParent(m.hwnd)==p.win && m.hwnd!=p.edit &&
                 (m.message==WM_LBUTTONDOWN || (m.message==WM_KEYDOWN && m.wParam==VK_SPACE))) {
             p.pulse=GetDlgCtrlID(m.hwnd);

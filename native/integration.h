@@ -47,20 +47,6 @@ static void integrationMenu(Panel& p,HMENU m) {
         46,tr(L"Принять файл из Проводника",L"Accept a file from Explorer"));
     if (!p.demo) AppendMenuW(m,MF_STRING|(!p.scanning && p.group(p.model,34,0,&buf,1)==1 ? 0 : MF_GRAYED),
         40,tr(L"Отменить правку правил\tCtrl+Z",L"Undo rule edit\tCtrl+Z"));
-    HMENU sub=CreatePopupMenu();
-    if (!sub) return;
-    AppendMenuW(sub,MF_STRING|(p.accent ? MF_CHECKED : 0),41,tr(L"Акцент Windows",L"Windows accent"));
-    AppendMenuW(sub,MF_STRING|(p.material ? MF_CHECKED : 0),42,tr(L"Акриловый фон панели",L"Acrylic panel background"));
-    if (!p.demo) {
-        AppendMenuW(sub,MF_SEPARATOR,0,nullptr);
-        if (p.tray.enabled) AppendMenuW(sub,MF_STRING|(p.hotkeys ? MF_CHECKED : 0),43,
-            tr(L"Группы: Ctrl+Alt+Shift+1…9",L"Groups: Ctrl+Alt+Shift+1…9"));
-        int state=startup(p);
-        AppendMenuW(sub,MF_STRING|(state==1 ? MF_CHECKED : 0),44,tr(L"Запускать при входе в Windows",L"Start at sign-in"));
-    }
-    AppendMenuW(sub,MF_STRING,45,tr(L"ⓘ О параметрах Windows",L"ⓘ About Windows options"));
-    if (!AppendMenuW(m,MF_POPUP,reinterpret_cast<UINT_PTR>(sub),tr(L"Параметры Windows",L"Windows options")))
-        DestroyMenu(sub);
 }
 static void integrationCommand(Panel& p,int n) {
     if (n==45) {

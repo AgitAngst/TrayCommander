@@ -63,12 +63,22 @@ def check(folder, manager, fixture, scenario):
             wait_for(popup)
             menu = user.SendMessageW(popup(), 0x1e1, 0, 0)
             for _ in range(24):
-                state = user.GetMenuState(menu, 18, 0)
+                state = user.GetMenuState(menu, 24, 0)
                 if state == 0xffffffff:
                     raise RuntimeError("Missing visibility command")
                 if state & 0x80:
                     send(panel, win, 0x100, 13)
                     wait_for(lambda: not popup())
+                    def settings():
+                        h = user.FindWindowExW(None, None, "TrayCommanderSettings", None)
+                        return h if h and owner(h) == panel.pid and user.IsWindowVisible(h) else None
+                    wait_for(settings)
+                    prefs = settings()
+                    send(panel, prefs, 0x111, 161)
+                    wait_for(lambda: user.IsWindowVisible(user.GetDlgItem(prefs, 118)))
+                    send(panel, prefs, 0x111, 118)
+                    send(panel, prefs, 0x10, 0)
+                    wait_for(lambda: not settings())
                     return
                 send(panel, win, 0x100, 40)
             raise RuntimeError("Could not focus visibility command")

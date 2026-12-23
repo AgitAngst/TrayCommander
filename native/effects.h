@@ -18,6 +18,31 @@ static void stopEffects(Panel& p) {
     p.pulse=0;
 }
 
+static const wchar_t* glassReason(const Panel& p) {
+    if (p.contrast) return tr(L"Акрил отключён в контрастной теме.",L"High contrast disables Acrylic.");
+    if (!p.transparency) return tr(L"Включите эффекты прозрачности в параметрах Windows.",L"Enable transparency effects in Windows settings.");
+    return tr(L"Windows не предоставила акрил. Требуется Windows 11 22H2 или новее.",L"Windows did not provide Acrylic. Requires Windows 11 22H2 or later.");
+}
+static void backdrop(Panel& p) {
+    BOOL night=p.colors.bg==dark.bg;
+    DWORD transparency=1,size=sizeof(transparency);
+    RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"EnableTransparency",RRF_RT_REG_DWORD,nullptr,&transparency,&size);
+    p.transparency=transparency!=0;
+    // DWMSBT_TRANSIENTWINDOW требует обычного окна без слоя анимации сетки.
+    bool want=p.material && !p.flyout && !p.contrast && p.transparency;
+    DwmSetWindowAttribute(p.win,20,&night,sizeof(night));
+    int type=want ? 3 : 1;
+    MARGINS margins{-1,-1,-1,-1};
+    p.glass=want && SUCCEEDED(DwmExtendFrameIntoClientArea(p.win,&margins)) &&
+        SUCCEEDED(DwmSetWindowAttribute(p.win,38,&type,sizeof(type)));
+    if (!p.glass) {
+        type=1;
+        margins={};
+        DwmSetWindowAttribute(p.win,38,&type,sizeof(type));
+        DwmExtendFrameIntoClientArea(p.win,&margins);
+    }
+}
 static void appearance(Panel& p) {
     BOOL animations=FALSE;
     p.motionAllowed=!p.contrast && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0) && animations;
@@ -30,16 +55,7 @@ static void appearance(Panel& p) {
         // Ограничить яркость для светлого и тёмного текста кнопки.
         p.colors.accent=blend(color,night ? RGB(255,255,255) : 0,night ? 58 : 56);
     }
-    DWORD transparency=1,size=sizeof(transparency);
-    RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"EnableTransparency",RRF_RT_REG_DWORD,nullptr,&transparency,&size);
-    // DWMSBT_TRANSIENTWINDOW поддерживается с Windows 11 22H2.
-    int backdrop=p.material && !p.contrast && transparency ? 3 : 1;
-    DwmSetWindowAttribute(p.win,20,&night,sizeof(night));
-    bool supported=SUCCEEDED(DwmSetWindowAttribute(p.win,38,&backdrop,sizeof(backdrop)));
-    MARGINS margins{};
-    if (supported && backdrop==3) margins={-1};
-    p.glass=SUCCEEDED(DwmExtendFrameIntoClientArea(p.win,&margins)) && margins.cxLeftWidth==-1;
+    backdrop(p);
 }
 
 static void effectFrame(Panel& p) {

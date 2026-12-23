@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
+#include <dwmapi.h>
 #include <cassert>
 #include <cwchar>
 #pragma comment(lib,"advapi32.lib")
@@ -12,6 +13,21 @@ static BOOL position(POINT* pt) {*pt=pointer;return TRUE;}
 static HRESULT anchor(const NOTIFYICONIDENTIFIER*,RECT* r) {*r={500,500,530,530};return S_OK;}
 static UINT testDpi=96;
 static bool contrast=false;
+static bool transparent=true,acceptGlass=true;
+static int material=0;
+static HRESULT frame(HWND,const MARGINS* m) {
+    assert(m->cxLeftWidth==m->cxRightWidth && m->cyTopHeight==m->cyBottomHeight);
+    return S_OK;
+}
+static HRESULT attribute(HWND,DWORD key,const void* value,DWORD) {
+    if (key==38) {
+        material=*static_cast<const int*>(value);
+        if (!acceptGlass && material==3) return E_INVALIDARG;
+    }
+    return S_OK;
+}
+#define DwmSetWindowAttribute attribute
+#define DwmExtendFrameIntoClientArea frame
 static unsigned keys=0;
 static int conflict=0;
 static BOOL registerKey(HWND,int id,UINT mods,UINT vk) {
@@ -26,6 +42,10 @@ static BOOL unregisterKey(HWND,int id) {keys&=~(1u<<id);return TRUE;}
 // Перехватываем только обращения к автозапуску, системную тему читаем как обычно.
 static wchar_t runValue[300]{};
 static LSTATUS readValue(HKEY root,LPCWSTR key,LPCWSTR name,DWORD flags,LPDWORD type,void* data,LPDWORD bytes) {
+    if (!wcscmp(name,L"EnableTransparency")) {
+        *static_cast<DWORD*>(data)=transparent;
+        return ERROR_SUCCESS;
+    }
     if (wcscmp(name,L"TrayCommander")) return RegGetValueW(root,key,name,flags,type,data,bytes);
     assert(root==HKEY_CURRENT_USER && wcsstr(key,L"\\CurrentVersion\\Run"));
     if (!runValue[0]) return ERROR_FILE_NOT_FOUND;
@@ -56,6 +76,65 @@ static BOOL settings(UINT action,UINT size,void* data,UINT flags) {
 #define GetCursorPos position
 #define Shell_NotifyIconGetRect ::anchor
 #include "../native/panel.cpp"
+
+static void testUpdates(Panel& p) {
+    struct Fake {int result=2,downloads=0,cleared=0;} fake;
+    p.updates=&fake;
+    p.service=[](void* ctx,int action,wchar_t* tag) {
+        auto& f=*static_cast<Fake*>(ctx);
+        if (action==5) {
+            wcscpy_s(tag,48,L"v9.0.0.1");
+            return f.result;
+        }
+        if (action==6) ++f.downloads;
+        if (action==7) ++f.cleared;
+        return 0;
+    };
+    auto foreground=GetForegroundWindow();
+    p.demo=false;
+    p.updateMode=1;
+    checkUpdates(false);
+    updateResult();
+    assert(p.available && !p.checking && !fake.downloads && !fake.cleared);
+    applyOption(p,25);
+    assert(!p.available && fake.cleared==1);
+    p.updateMode=2;
+    checkUpdates(true);
+    updateResult();
+    assert(p.available && !fake.downloads);
+    applyOption(p,6);
+    assert(!fake.downloads);
+    applyOption(p,26);
+    applyOption(p,26);
+    assert(p.downloading && fake.downloads==1);
+    fake.result=-2;
+    updateResult();
+    assert(!p.checking && !p.installing && p.updateStatus==-2);
+    fake.result=1;
+    checkUpdates(true);
+    updateResult();
+    assert(p.updateStatus==1);
+    fake.result=2;
+    checkUpdates(false);
+    updateResult();
+    assert(p.downloading && fake.downloads==2);
+    fake.result=-3;
+    updateResult();
+    assert(p.updateStatus==-3);
+    updateState(p,-4);
+    assert(*updateText(p) && !p.prefs && !IsWindowVisible(p.win) && foreground==GetForegroundWindow());
+    notice(L"Test");
+    assert(*p.message && !child(90));
+    emit(116,1,nullptr);
+    assert(p.unavailable && !p.prefs && !IsWindowVisible(p.win));
+    ShowWindow(p.win,SW_SHOWNOACTIVATE);
+    showMessage(p);
+    assert(IsWindowVisible(child(90)) && GetWindowTextLengthW(child(90))==4);
+    clearMessage(p);
+    ShowWindow(p.win,SW_HIDE);
+    assert(!child(90) && foreground==GetForegroundWindow());
+    p.service=nullptr;p.updates=nullptr;p.demo=true;
+}
 
 int main() {
     auto exercise=[](){
@@ -118,6 +197,26 @@ int main() {
     assert(fitDpi({0,0,450,900},192)==120);
     p.demo=true;
     p.tray.enabled=true;
+    testUpdates(p);
+    DWORD pixels[]={0x010203,0,0xffffff};
+    glassPixels(pixels,3);
+    assert(!pixels[0] && pixels[1]==0xff000000 && pixels[2]==0xffffffff);
+    p.material=true;
+    backdrop(p);
+    assert(p.glass && material==3);
+    p.flyout=true;
+    backdrop(p);
+    assert(!p.glass && material==1);
+    p.flyout=false;
+    backdrop(p);
+    assert(p.glass && material==3);
+    acceptGlass=false;
+    backdrop(p);
+    assert(!p.glass && material==1);
+    acceptGlass=true;transparent=false;
+    backdrop(p);
+    assert(!p.glass && !p.transparency);
+    transparent=true;p.material=false;
     p.work={0,0,800,600};
     for (RECT work : {RECT{-1920,0,0,1040},RECT{1920,-540,4480,860},RECT{0,-1080,1920,-40}}) {
         p.work=work;

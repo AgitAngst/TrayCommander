@@ -14,9 +14,9 @@ An experimental Windows x64 notification area panel by **AgitAngst**. Organize a
 
 In `--panel` or `--tray`, open **••• → Add from tray…**, choose an app and a destination, then verify the full path. Create groups with **+ Group** first if needed.
 
-**Cooperative hiding:** only an app that integrates `native/owner_visibility.h` can hide its own icon under a `hide` rule. Enable **Allow hiding until exit** in **•••**. The app restores its icon if the manager exits or stops responding. For other apps use **Windows taskbar settings…**. Tray Commander does not change third-party registrations directly.
+**Cooperative hiding:** only an app that integrates `native/owner_visibility.h` can hide its own icon under a `hide` rule. Enable **Allow hiding until exit** in **••• → Settings… → Groups**. The app restores its icon if the manager exits or stops responding. For other apps use **Windows taskbar settings…**. Tray Commander does not change third-party registrations directly.
 
-In `--tray`, open **•••** to enable group hover (250, 500 or 900 ms). Click-only is the default.
+In `--tray`, open **••• → Settings… → Groups** to enable group hover (250, 500 or 900 ms). Click-only is the default.
 
 Download `tray-commander.exe` from [Releases](https://github.com/AgitAngst/TrayCommander/releases) or build it below. Run from PowerShell:
 
@@ -37,7 +37,7 @@ Use `--panel` or `--tray` for your own rules. Place `--portable` before the comm
 
 ## Updates
 
-If you have a version earlier than 1.3.0, install the latest executable manually once. In `--tray`, open **•••** to choose **Ask before installing** (default), **Install automatically**, or **Disable automatic checks**. Checks contact GitHub Releases at startup and daily, including previews. **Check for updates** always asks before installation. The resident demo offers manual checking only.
+If you have a version earlier than 1.3.0, install the latest executable manually once. In `--tray`, open **••• → Settings… → Updates** to choose **Ask before installing** (default), **Install automatically**, or **Disable automatic checks**. Checks contact GitHub Releases at startup and daily, including previews. **Check** always asks before installation. Choose **Update** or **Later** inside Settings. The resident demo offers manual checking only.
 
 The updater checks an RSA-3072 signature over the release tag and SHA-256 digest before replacing the executable. It needs a writable directory. It keeps a `.bak` file and rolls back if the new tray fails to start. The detached update signature is separate from Windows Authenticode. [Details](docs/updates.md).
 

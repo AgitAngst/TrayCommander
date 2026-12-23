@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.9.0
+
+- Move preferences into one Settings window with General, Groups, Notifications and Updates tabs. Keep app and profile actions directly in the panel menu. Remember the selected tab for the current session.
+- Show the installed version, update status, retry, download and restart confirmation inside Settings. Background checks leave the foreground app alone. Keep all three policies, manual consent, signature checks and rollback.
+- Display notifications, diagnostics and help inside the panel or Settings. Keep explicit confirmation for launches and sensitive rule changes.
+- Reapply the Windows 11 Acrylic backdrop after leaving a group and on activation. Render free space with zero alpha and keep text opaque. Explain fallback when transparency is disabled, high contrast is active or Windows rejects the effect.
+- Add window checks for settings, inline diagnostics and visibility permissions, plus simulated update results and compositor responses. Actual Windows 11 blur still needs verification.
+
 ## 2.8.0
 
 - Embed the jade C and two tiles in the executable at 11 sizes from 16 to 256 px. Use this artwork for the panel window and header, with a monochrome header in contrast themes.
