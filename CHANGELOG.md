@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- Added startup and daily GitHub Releases checks in resident mode. Choose Ask before installing (default), Install automatically or Disable automatic checks. Manual checks always ask first. Resident demos check manually only.
+- Added bilingual update controls, explanation, version confirmation, error messages and a separate local or portable preference file. Profile imports do not change update policy.
+- Verify the Windows x64 tag and SHA-256 image digest with a pinned RSA-3072 public key. Reject malformed versions, unsigned updates, altered images, oversized downloads and downgrades. Includes preview releases.
+- Stage the new image beside the executable, retain the previous version as a backup, preserve portable and demo flags, and wait for tray readiness. Restore the old executable when startup fails.
+- Added a release signing script, signature and feed checks, numeric version tests and rollback tests. The first upgrade from older builds requires manually replacing the executable.
+
 ## 1.2.1
 
 - Fixed a source of flashing at the right edge of the desktop when switching tray groups. Keep the popup compact until the editor is explicitly opened.

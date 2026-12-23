@@ -15,6 +15,8 @@ fn main() {
         "user32",
         "comctl32",
         "dwmapi",
+        "winhttp",
+        "bcrypt",
         "gdi32",
         "advapi32",
         "shell32",

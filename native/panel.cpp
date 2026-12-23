@@ -14,6 +14,7 @@ using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
 using Reorder = int (*)(void*,size_t,size_t,int);
 using EditGroup = int (*)(void*,int,size_t,wchar_t*,size_t);
 using Detect = int (*)(void*);
+using Service = int (*)(void*,int,wchar_t*);
 constexpr int automatic=1000000;
 constexpr int columns=5, capacity=columns*6;
 enum { Mode=1, Options, Search, Profile, Prev, Next, Add, Save, Cancel, First=10, Slots=36 };
@@ -22,6 +23,11 @@ constexpr Colors dark = {0x110f0f,0x181616,0x1f1c1c,0x292525,0xeeecec,0xa8a0a0,0
 constexpr Colors light = {0xf4f3f3,0xfafafa,0xffffff,0xf2f0f0,0x1a1717,0x5d5555,0xd05f2a,0xd0cbcb};
 struct Slot { size_t index; int kind, section; };
 struct Panel {
+    void* updates;
+    Service service;
+    int updateMode;
+    bool checking, manualCheck, failedUpdate, installing;
+    wchar_t release[48];
     Tray tray;
     HWND win, edit;
     HFONT font, bold, small;
@@ -491,6 +497,63 @@ static void follow(bool requested) {
     refresh(1,next);
     restoreTray();
 }
+static void notice(const wchar_t* message,UINT icon=MB_ICONINFORMATION) {
+    auto& p=*current;
+    p.menu=true;
+    MessageBoxW(p.win,message,L"Tray Commander",MB_OK|icon|MB_SETFOREGROUND);
+    p.menu=false;
+}
+static void updateError(int error) {
+    notice(error==-3 ? tr(L"Ошибка записи. Проверьте права на папку программы и настроек.",L"Cannot save. Check write access to the app and settings folders.") :
+        error==-2 ? tr(L"Не удалось проверить подпись или версию. Обновление отменено.",L"Invalid update signature or version. Update canceled.") :
+        tr(L"Не удалось получить обновление с GitHub. Повторите позже.",L"Could not get the update from GitHub. Try again later."),MB_ICONWARNING);
+}
+static void checkUpdates(bool manual) {
+    auto& p=*current;
+    if (p.checking || (!manual && (p.demo || p.updateMode==3))) return;
+    p.manualCheck=manual;
+    if (!SetTimer(p.win,5,300,nullptr) || p.service(p.updates,4,p.release)<0) {
+        KillTimer(p.win,5);
+        if (manual) updateError(-1);
+        return;
+    }
+    p.checking=true;
+}
+static void updateResult() {
+    auto& p=*current;
+    if (!p.checking || p.menu || p.busy || p.drag || p.editing) return;
+    int result=p.service(p.updates,5,p.release);
+    if (!result) return;
+    if (result==2) {
+        bool install=!p.manualCheck && p.updateMode==2;
+        if (!install) {
+            wchar_t question[320];
+            swprintf_s(question,tr(L"Доступна версия %s. Скачать её и перезапустить Tray Commander?",
+                L"Version %s is available. Download it and restart Tray Commander?"),p.release);
+            p.menu=true;
+            install=MessageBoxW(p.win,question,L"Tray Commander",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION|MB_SETFOREGROUND)==IDYES;
+            p.menu=false;
+        }
+        if (install) {
+            p.manualCheck=true;
+            result=p.service(p.updates,6,p.release);
+            if (!result) return;
+        }
+    } else if (result==3) {
+        result=p.service(p.updates,8,p.release);
+        if (result==1) {
+            p.installing=true;
+            DestroyWindow(p.win);
+            return;
+        }
+    } else if (result==1 && p.manualCheck) {
+        notice(tr(L"Установлена актуальная версия.",L"Tray Commander is up to date."));
+    }
+    KillTimer(p.win,5);
+    p.checking=false;
+    p.service(p.updates,7,p.release);
+    if (result<0 && (p.manualCheck || result!=-1)) updateError(result);
+}
 static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
@@ -499,6 +562,18 @@ static void choose(bool options) {
         for (int i=0;i<5;++i) {
             if (i==3) AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             AppendMenuW(m,MF_STRING | ((i==p.theme || i==3+p.en) ? MF_CHECKED : 0),i+1,names[i]);
+        }
+        if (p.tray.enabled) {
+            AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(m,MF_STRING|(p.checking ? MF_GRAYED : 0),6,p.checking ?
+                tr(L"Проверка обновлений…",L"Checking for updates…") : tr(L"Проверить обновления",L"Check for updates"));
+            if (!p.demo) {
+                const wchar_t* modes[]={tr(L"Спрашивать перед установкой",L"Ask before installing"),
+                    tr(L"Обновлять автоматически",L"Install automatically"),tr(L"Не проверять автоматически",L"Disable automatic checks")};
+                for (int i=0;i<3;++i) AppendMenuW(m,MF_STRING|(p.updateMode==i+1 ? MF_CHECKED : 0)|
+                    (p.checking ? MF_GRAYED : 0),7+i,modes[i]);
+            }
+            AppendMenuW(m,MF_STRING,10,tr(L"ⓘ Об обновлениях",L"ⓘ About updates"));
         }
     }
     RECT r{};
@@ -510,6 +585,24 @@ static void choose(bool options) {
     if (options) DestroyMenu(m);
     if (!n) return;
     if (options) {
+        if (n==6) {checkUpdates(true);return;}
+        if (n==10) {
+            notice(p.demo ? tr(L"В демо доступна только ручная проверка. Установка заменит EXE и перезапустит демо.",
+                L"Demo checks are manual. Installing an update replaces the EXE and restarts the demo.") :
+                tr(L"Проверка GitHub Releases при запуске и раз в сутки, включая предварительные версии. После проверки подписи программа перезапустится. При ошибке запуска вернётся предыдущая версия.",
+                L"Checks GitHub Releases at startup and daily, including previews. Installation verifies the signature and restarts the app. A failed start restores the previous version."));
+            return;
+        }
+        if (n>=7 && n<=9) {
+            int mode=p.service(p.updates,n-6,p.release);
+            if (mode<0) updateError(mode);
+            else {
+                p.updateMode=mode;
+                if (mode==3) KillTimer(p.win,4);
+                else SetTimer(p.win,4,86400000,nullptr);
+            }
+            return;
+        }
         if (n<=3) { p.theme=n-1; theme(); }
         else p.en=n==5;
         refresh();
@@ -803,6 +896,8 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==4) {checkUpdates(false);return 0;}
+        if (msg==WM_TIMER && wp==5) {updateResult();return 0;}
         if (msg==WM_TIMER && wp==3) {motion(p);return 0;}
         if (msg==WM_TIMER && wp==2) {follow(false); return 0;}
         if (msg!=WM_TIMER || wp==1) restoreTray();
@@ -927,7 +1022,19 @@ static bool run(Panel& p) {
         p.tray.created=RegisterWindowMessageW(L"TaskbarCreated");
         if (!p.tray.created || !p.tray.sync(p.win)) return false;
         if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;
+        p.updateMode=p.service(p.updates,0,p.release);
+        wchar_t restart[2]{};
+        bool restarted=GetEnvironmentVariableW(L"TRAY_COMMANDER_RESTART",restart,2)==1 && restart[0]==L'1';
+        if (restarted) {
+            DWORD written=0;
+            WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),"READY",5,&written,nullptr);
+        }
         FreeConsole();
+        if (p.failedUpdate) notice(tr(L"Обновление не удалось. Работает прежняя версия.",L"Update failed. The previous version is running."),MB_ICONWARNING);
+        if (!p.demo && p.updateMode!=3) {
+            SetTimer(p.win,4,86400000,nullptr);
+            if (!restarted && !p.failedUpdate) checkUpdates(false);
+        }
     } else {
         ShowWindow(p.win,SW_SHOW);
         SetForegroundWindow(p.win);
@@ -1024,7 +1131,7 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,Update update,Reorder reorder,EditGroup group,Detect detect,int mode,const wchar_t* version,bool demo,bool tray) {
+extern "C" int show_panel(void* ctx,void* updates,Service service,bool failed,Update update,Reorder reorder,EditGroup group,Detect detect,int mode,const wchar_t* version,bool demo,bool tray) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
@@ -1036,6 +1143,7 @@ extern "C" int show_panel(void* ctx,Update update,Reorder reorder,EditGroup grou
     }
     SetProcessDPIAware();
     Panel p{};
+    p.updates=updates; p.service=service; p.failedUpdate=failed;
     p.tray.enabled=tray;
     current=&p;
     p.model=ctx; p.update=update; p.version=version; p.demo=demo;
@@ -1050,5 +1158,5 @@ extern "C" int show_panel(void* ctx,Update update,Reorder reorder,EditGroup grou
     UnregisterClassW(L"TrayCommanderPanel",GetModuleHandleW(nullptr));
     current=nullptr;
     if (single) CloseHandle(single);
-    return ok;
+    return ok && p.installing ? 3 : ok;
 }

@@ -180,6 +180,9 @@ type Update = extern "C" fn(*mut c_void, i32, usize, *const u16, usize, bool, Em
 unsafe extern "C" {
     fn show_panel(
         ctx: *mut c_void,
+        updates: *mut c_void,
+        service: extern "C" fn(*mut c_void, i32, *mut u16) -> i32,
+        failed: bool,
         update: Update,
         reorder: extern "C" fn(*mut c_void, usize, usize, i32) -> i32,
         group: extern "C" fn(*mut c_void, i32, usize, *mut u16, usize) -> i32,
@@ -355,23 +358,35 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         demo,
     };
     let version = wide(env!("CARGO_PKG_VERSION"));
-    // SAFETY: цикл сообщений завершается до освобождения модели и строки.
-    match unsafe {
-        show_panel(
-            std::ptr::from_mut(&mut panel).cast(),
-            update,
-            order::reorder,
-            groups::edit,
-            detect,
-            mode,
-            version.as_ptr(),
-            demo,
-            tray,
-        )
-    } {
-        1 => Ok(()),
-        2 => Err("already running"),
-        _ => Err("window or tray registration"),
+    let mut failed = false;
+    loop {
+        let mut service = updates::Updates::new(portable);
+        // SAFETY: цикл сообщений завершается до освобождения модели и строки.
+        match unsafe {
+            show_panel(
+                std::ptr::from_mut(&mut panel).cast(),
+                std::ptr::from_mut(&mut service).cast(),
+                updates::control,
+                failed,
+                update,
+                order::reorder,
+                groups::edit,
+                detect,
+                mode,
+                version.as_ptr(),
+                demo,
+                tray,
+            )
+        } {
+            1 => return Ok(()),
+            2 => return Err("already running"),
+            3 => match service.restart(portable, demo) {
+                Ok(()) => return Ok(()),
+                Err("restore") => return Err("restore backup manually"),
+                Err(_) => failed = true,
+            },
+            _ => return Err("window or tray registration"),
+        }
     }
 }
 

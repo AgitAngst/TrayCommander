@@ -6,6 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 pub mod panel;
+mod updates;
 
 const MAX: u64 = 1024 * 1024;
 const DEFAULT: &str = "tray-commander:1\nselect\tauto\nprofile\tbase\t-\n";

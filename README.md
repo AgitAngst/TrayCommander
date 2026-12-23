@@ -21,6 +21,12 @@ Click **+ Group** to create a group. Right-click its heading to create a subgrou
 
 Use `--panel` or `--tray` for your own rules. Place `--portable` before the command to use settings beside the executable. **Dragging tiles or editing groups outside the demo saves changes to the rules file.** Export a backup before importing a replacement or downgrading.
 
+## Updates
+
+Install version 1.3.0 manually once. In `--tray`, open **•••** to choose **Ask before installing** (default), **Install automatically**, or **Disable automatic checks**. Checks contact GitHub Releases at startup and daily, including previews. **Check for updates** always asks before installation. The resident demo offers manual checking only.
+
+The updater checks an RSA-3072 signature over the release tag and SHA-256 digest before replacing the executable. It needs a writable directory. It keeps a `.bak` file and rolls back if the new tray fails to start. The detached update signature is separate from Windows Authenticode. [Details](docs/updates.md).
+
 ## Build and test
 
 Windows x64, Visual Studio 2022 with Desktop development with C++ and Windows SDK, Rust 1.98.1 (`x86_64-pc-windows-msvc`).
