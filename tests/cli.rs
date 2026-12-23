@@ -9,7 +9,7 @@ fn invalid_argument() {
     let out = Command::new(EXE).arg("--private-name").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"Usage: tray-commander --probe | --owners | --links | [--portable] (--panel | --demo | --preview | --import FILE | --export FILE)\n");
+    assert_eq!(out.stderr, b"Usage: tray-commander --probe | --owners | --links | [--portable] (--tray [--demo] | --panel | --demo | --preview | --import FILE | --export FILE)\n");
 }
 
 #[test]

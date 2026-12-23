@@ -2,6 +2,7 @@
 #define UNICODE
 #include <windows.h>
 #include <cwchar>
+#include "tray.h"
 
 using Emit = void (*)(int, size_t, const wchar_t*);
 using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
@@ -11,6 +12,7 @@ constexpr Colors dark = {0x110f0f,0x181616,0x1f1c1c,0x292525,0xeeecec,0xa8a0a0,0
 constexpr Colors light = {0xf4f3f3,0xfafafa,0xffffff,0xf2f0f0,0x1a1717,0x5d5555,0xd05f2a,0xd0cbcb};
 struct Slot { size_t index; int kind; };
 struct Panel {
+    Tray tray;
     HWND win, edit;
     HFONT font, bold, small;
     HBRUSH field;
@@ -43,6 +45,13 @@ static void place(HWND h,int x,int y,int w,int height) {
 }
 static void emit(int kind,size_t index,const wchar_t* text) {
     auto& p=*current;
+    if (kind==5) {
+        if (index<=Tray::limit) {
+            p.tray.count=static_cast<UINT>(index);
+            wcscpy_s(p.tray.names[index],text);
+        }
+        return;
+    }
     if (kind<2) {
         wchar_t escaped[520]{};
         int n=0;
@@ -74,7 +83,7 @@ static void refresh(int action=0,size_t index=0) {
     auto& p=*current;
     if (p.busy) return;
     p.busy=true;
-    if (action==1 || action==2) {
+    if (action==1 || action==2 || action==4) {
         SetWindowTextW(p.edit,L"");
         p.searching=false;
     }
@@ -86,6 +95,7 @@ static void refresh(int action=0,size_t index=0) {
     p.hover=0;
     p.status[0]=0;
     SetWindowTextW(child(Mode),p.folders ? tr(L"Секции",L"Sections") : tr(L"Папки",L"Folders"));
+    p.tray.count=0;
     p.update(p.model,action,index,p.query,len,p.en,emit);
     for (int i=p.used;i<Slots;++i) ShowWindow(child(First+i),SW_HIDE);
     if (p.page && !p.used) {
@@ -191,6 +201,15 @@ static void draw(const DRAWITEMSTRUCT& d) {
     InflateRect(&r,-px(5),0);
     text(dc,r,title,slot ? p.bold : p.font,app ? c.accent : c.text,slot && !app ? DT_LEFT : DT_CENTER);
 }
+static void restoreTray() {
+    auto& p=*current;
+    if (!p.tray.enabled) return;
+    KillTimer(p.win,1);
+    if (p.tray.sync(p.win)) p.tray.retries=0;
+    else if (++p.tray.retries>5 || !SetTimer(p.win,1,1000,nullptr)) {
+        PostQuitMessage(1);
+    }
+}
 static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
@@ -213,12 +232,13 @@ static void choose(bool options) {
         if (n<=3) { p.theme=n-1; theme(); }
         else p.en=n==5;
         refresh();
-    } else { p.page=0; refresh(1,n-1); }
+    } else { p.page=0; p.tray.opened=0; refresh(1,n-1); }
+    if (!options || n>=4) restoreTray();
 }
 static void command(int id) {
     auto& p=*current;
     if (id==Options || id==Profile) choose(id==Options);
-    else if (id==Mode) { p.folders=!p.folders; p.page=0; refresh(2); }
+    else if (id==Mode) { p.folders=!p.folders; p.page=0; p.tray.opened=0; refresh(2); }
     else if (id==Prev || id==Next) {
         if (id==Prev && p.page) --p.page;
         else if (id==Next && p.lines>6*(p.page+1)) ++p.page;
@@ -226,18 +246,83 @@ static void command(int id) {
         refresh();
     } else if (id>=First && id<First+p.used) {
         auto slot=p.slots[id-First];
-        if (slot.kind==2) refresh(3,slot.index);
+        if (slot.kind==2) {
+            p.tray.opened=Tray::limit+1;
+            refresh(3,slot.index);
+        }
         if (slot.kind==3) {
             GetWindowTextW(child(id),p.status,512);
             InvalidateRect(p.win,nullptr,FALSE);
         }
     }
 }
+static void openTray(UINT index) {
+    auto& p=*current;
+    p.page=0;
+    p.tray.opened=index;
+    p.tray.recent=false;
+    refresh(4,index);
+    ShowWindow(p.win,SW_SHOW);
+    SetForegroundWindow(p.win);
+    SetFocus(child(Mode));
+}
+static void trayEvent(WPARAM wp,LPARAM lp) {
+    auto& p=*current;
+    auto& tray=p.tray;
+    if (!tray.enabled || p.busy || p.menu) return;
+    UINT id=HIWORD(lp) ? HIWORD(lp) : static_cast<UINT>(wp);
+    if (!id || id>tray.count+1 || !tray.registered[id-1]) return;
+    UINT index=id-1, event=LOWORD(lp);
+    bool modern=tray.version4[index];
+    if (modern ? (event==NIN_SELECT || event==NIN_KEYSELECT) : event==WM_LBUTTONUP) {
+        // Щелчок в трее может деактивировать панель ещё до сообщения оболочки.
+        if (tray.opened==index && (IsWindowVisible(p.win) ||
+            (tray.recent && GetTickCount()-tray.dismissed<300))) {
+            tray.recent=false;
+            ShowWindow(p.win,SW_HIDE);
+        } else openTray(index);
+    } else if (modern ? event==WM_CONTEXTMENU : event==WM_RBUTTONUP) {
+        HMENU m=CreatePopupMenu();
+        if (!m) return;
+        AppendMenuW(m,MF_STRING,1,index ? tr(L"Открыть группу",L"Open group") : tr(L"Открыть панель",L"Open panel"));
+        AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(m,MF_STRING,2,tr(L"Выход",L"Exit"));
+        POINT pt{};
+        GetCursorPos(&pt);
+        p.menu=true;
+        SetForegroundWindow(p.win);
+        int n=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,
+            pt.x,pt.y,0,p.win,nullptr);
+        DestroyMenu(m);
+        p.menu=false;
+        PostMessageW(p.win,WM_NULL,0,0);
+        if (n==1) openTray(index);
+        if (n==2) DestroyWindow(p.win);
+    }
+}
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     auto& p=*current;
+    if (p.tray.enabled && p.tray.created && msg==p.tray.created) {
+        PostMessageW(w,WM_APP+72,0,0);
+        return 0;
+    }
     switch (msg) {
+    case Tray::callback: trayEvent(wp,lp); return 0;
+    case WM_APP+72:
+    case WM_TIMER:
+        if (msg!=WM_TIMER || wp==1) restoreTray();
+        return 0;
+    case WM_CLOSE:
+        if (p.tray.enabled) { ShowWindow(w,SW_HIDE); return 0; }
+        break;
     case WM_ACTIVATE:
-        if (LOWORD(wp)==WA_INACTIVE && !p.menu && !p.busy) PostMessageW(w,WM_CLOSE,0,0);
+        if (LOWORD(wp)==WA_INACTIVE && !p.menu && !p.busy && IsWindowVisible(w)) {
+            if (p.tray.enabled) {
+                p.tray.recent=true;
+                p.tray.dismissed=GetTickCount();
+                ShowWindow(w,SW_HIDE);
+            } else PostMessageW(w,WM_CLOSE,0,0);
+        }
         break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
@@ -266,7 +351,11 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         else if (HIWORD(wp)==BN_SETFOCUS || HIWORD(wp)==BN_KILLFOCUS)
             InvalidateRect(w,nullptr,FALSE);
         return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        p.tray.enabled=false;
+        p.tray.clear(w);
+        PostQuitMessage(0);
+        return 0;
     }
     return DefWindowProcW(w,msg,wp,lp);
 }
@@ -318,9 +407,18 @@ static bool run(Panel& p) {
     if (!p.win || !controls(p)) return false;
     p.busy=false;
     refresh();
-    ShowWindow(p.win,SW_SHOW);
-    SetForegroundWindow(p.win);
-    SetFocus(child(Mode));
+    if (p.tray.enabled) {
+        // Учесть STARTF_USESHOWWINDOW до первого пользовательского открытия.
+        ShowWindow(p.win,SW_HIDE);
+        if (IsWindowVisible(p.win)) ShowWindow(p.win,SW_HIDE);
+        p.tray.created=RegisterWindowMessageW(L"TaskbarCreated");
+        if (!p.tray.created || !p.tray.sync(p.win)) return false;
+        FreeConsole();
+    } else {
+        ShowWindow(p.win,SW_SHOW);
+        SetForegroundWindow(p.win);
+        SetFocus(child(Mode));
+    }
     MSG m{};
     int result;
     while ((result=GetMessageW(&m,nullptr,0,0))>0) {
@@ -347,7 +445,7 @@ static bool run(Panel& p) {
                     p.page=0;
                     refresh();
                 }
-                else DestroyWindow(p.win);
+                else SendMessageW(p.win,WM_CLOSE,0,0);
                 continue;
             }
             if (m.wParam==VK_TAB) {
@@ -376,11 +474,21 @@ static bool run(Panel& p) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    return result==0;
+    return result==0 && m.wParam==0;
 }
-extern "C" bool show_panel(void* ctx,Update update,const wchar_t* version,bool demo) {
+extern "C" int show_panel(void* ctx,Update update,const wchar_t* version,bool demo,bool tray) {
+    HANDLE single=nullptr;
+    if (tray) {
+        single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
+        if (!single) return 0;
+        if (GetLastError()==ERROR_ALREADY_EXISTS) {
+            CloseHandle(single);
+            return 2;
+        }
+    }
     SetProcessDPIAware();
     Panel p{};
+    p.tray.enabled=tray;
     current=&p;
     p.model=ctx; p.update=update; p.version=version; p.demo=demo;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
@@ -390,5 +498,6 @@ extern "C" bool show_panel(void* ctx,Update update,const wchar_t* version,bool d
     DeleteObject(p.field); DeleteObject(p.font); DeleteObject(p.bold); DeleteObject(p.small);
     UnregisterClassW(L"TrayCommanderPanel",GetModuleHandleW(nullptr));
     current=nullptr;
+    if (single) CloseHandle(single);
     return ok;
 }

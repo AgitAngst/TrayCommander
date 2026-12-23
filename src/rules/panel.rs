@@ -108,9 +108,36 @@ fn app_name(rule: &Rule) -> &str {
 struct Panel {
     config: Config,
     selected: usize,
+    roots: Vec<String>,
     view: View,
     rows: Vec<Item>,
     demo: bool,
+}
+
+fn roots(profile: &Profile) -> Vec<String> {
+    profile
+        .rules
+        .iter()
+        .filter_map(|rule| match &rule.place {
+            Place::Group(parts) => parts.first(),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(16)
+        .cloned()
+        .collect()
+}
+
+impl Panel {
+    fn open_button(&mut self, index: usize) {
+        self.view.path.clear();
+        if index > 0
+            && let Some(group) = self.roots.get(index - 1)
+        {
+            self.view.path.push(group.clone());
+        }
+    }
 }
 
 fn label(s: &str, translate: bool) -> &str {
@@ -128,11 +155,17 @@ fn label(s: &str, translate: bool) -> &str {
     }
 }
 
-// 0/1 — профиль/выбранный профиль, 2 — переход, 3 — приложение, 4 — подпись.
+// 0/1 — профиль/выбранный профиль, 2 — переход, 3 — приложение, 4 — подпись, 5 — группа трея.
 type Emit = extern "C" fn(i32, usize, *const u16);
 type Update = extern "C" fn(*mut c_void, i32, usize, *const u16, usize, bool, Emit);
 unsafe extern "C" {
-    fn show_panel(ctx: *mut c_void, update: Update, version: *const u16, demo: bool) -> bool;
+    fn show_panel(
+        ctx: *mut c_void,
+        update: Update,
+        version: *const u16,
+        demo: bool,
+        tray: bool,
+    ) -> i32;
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -154,6 +187,7 @@ extern "C" fn update(
     match action {
         1 if index < panel.config.profiles.len() => {
             panel.selected = index;
+            panel.roots = roots(&panel.config.profiles[index]);
             panel.view.path.clear();
             panel.view.folded.clear();
         }
@@ -166,9 +200,13 @@ extern "C" fn update(
                 panel.view.activate(item);
             }
         }
+        4 => panel.open_button(index),
         _ => {}
     }
     let translate = panel.demo && en;
+    for (i, name) in panel.roots.iter().enumerate() {
+        emit(5, i + 1, wide(label(name, translate)).as_ptr());
+    }
     for (i, profile) in panel.config.profiles.iter().enumerate() {
         let name = if profile.name == "base" {
             if en { "Default" } else { "Основной" }
@@ -181,7 +219,16 @@ extern "C" fn update(
     panel.rows = panel.view.rows(profile, &query);
     for (i, row) in panel.rows.iter().enumerate() {
         match row {
-            Item::Back => emit(2, i, wide(if en { "‹  Back" } else { "‹  Назад" }).as_ptr()),
+            Item::Back => {
+                let name = panel
+                    .view
+                    .path
+                    .last()
+                    .map(|s| label(s, translate))
+                    .unwrap_or_default();
+                let back = if en { "Back" } else { "Назад" };
+                emit(2, i, wide(&format!("‹  {back}    {name}")).as_ptr());
+            }
             Item::Heading(path, count, open) => {
                 let name = path
                     .iter()
@@ -205,7 +252,7 @@ extern "C" fn update(
     }
 }
 
-pub fn show(portable: bool, demo: bool) -> Result<()> {
+pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
     let config = if demo {
         parse(DEMO)?
     } else {
@@ -221,6 +268,7 @@ pub fn show(portable: bool, demo: bool) -> Result<()> {
     let selected = config.select(&list);
     drop(list);
     let mut panel = Panel {
+        roots: roots(&config.profiles[selected]),
         config,
         selected,
         view: View::default(),
@@ -229,18 +277,47 @@ pub fn show(portable: bool, demo: bool) -> Result<()> {
     };
     let version = wide(env!("CARGO_PKG_VERSION"));
     // SAFETY: цикл сообщений завершается до освобождения модели и строки.
-    if unsafe {
+    match unsafe {
         show_panel(
             std::ptr::from_mut(&mut panel).cast(),
             update,
             version.as_ptr(),
             demo,
+            tray,
         )
     } {
-        Ok(())
-    } else {
-        Err("window")
+        1 => Ok(()),
+        2 => Err("already running"),
+        _ => Err("window or tray registration"),
     }
+}
+
+#[test]
+fn tray_targets() {
+    let config = parse(DEMO).unwrap();
+    let mut panel = Panel {
+        roots: roots(&config.profiles[0]),
+        config,
+        selected: 0,
+        view: View::default(),
+        rows: vec![],
+        demo: true,
+    };
+    assert_eq!(panel.roots, ["Связь", "Устройства", "Утилиты"]);
+    panel.open_button(2);
+    assert_eq!(panel.view.path, ["Устройства"]);
+    assert_eq!(panel.view.rows(&panel.config.profiles[0], "").len(), 5);
+    panel.open_button(0);
+    assert!(panel.view.path.is_empty());
+    assert_eq!(roots(&panel.config.profiles[1]), ["Связь"]);
+    let mut data = DEFAULT.to_string();
+    for i in 0..20 {
+        data += &format!("app\tC:\\App{i}.exe\tgroup:G{i:02}/A\tremember\n");
+    }
+    let many = parse(&data).unwrap();
+    let buttons = roots(&many.profiles[0]);
+    assert_eq!(buttons.len(), 16);
+    assert_eq!(buttons.last().unwrap(), "G15");
 }
 
 #[test]

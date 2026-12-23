@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Added `--tray`, `--portable --tray` and `--tray --demo`. The resident window starts hidden, with one main notification icon and numbered shortcuts for the first 16 top-level groups in panel order.
+- Added direct group navigation, group names on the back button, per-icon tooltips and localized Open/Exit menus. Profile changes update the resident buttons. Closing the panel keeps the resident process running.
+- Restricted resident mode to one instance per Windows session. Re-register icons on `TaskbarCreated`, retry a missing main button and remove owned registrations on exit. No Explorer modifications, startup entries or third-party icon changes.
+- Added model tests and a Windows desktop smoke test for registration counts, duplicate instances, navigation, profile changes and cleanup.
+
 ## 0.5.0
 
 - Added a native Windows panel preview with `--panel`, `--portable --panel` and a standalone `--demo` with fictional applications. The panel reads the selected profile once and leaves settings and third-party tray icons untouched.

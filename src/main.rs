@@ -7,9 +7,15 @@ use tray_commander::{AREAS, probe, windows};
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let portable = args.first().is_some_and(|s| s == "--portable");
-    match &args[usize::from(portable)..] {
-        [arg] if arg == "--panel" || arg == "--demo" => {
-            if let Err(reason) = tray_commander::rules::panel::show(portable, arg == "--demo") {
+    let command = &args[usize::from(portable)..];
+    let tray = command.first().is_some_and(|s| s == "--tray");
+    match command {
+        [arg, ..]
+            if (command.len() == 1 && (tray || arg == "--panel" || arg == "--demo"))
+                || (tray && command.len() == 2 && command[1] == "--demo") =>
+        {
+            let demo = command.last().is_some_and(|s| s == "--demo");
+            if let Err(reason) = tray_commander::rules::panel::show(portable, demo, tray) {
                 eprintln!("Panel error: {reason}");
                 return ExitCode::FAILURE;
             }
@@ -77,7 +83,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: tray-commander --probe | --owners | --links | [--portable] (--panel | --demo | --preview | --import FILE | --export FILE)"
+                "Usage: tray-commander --probe | --owners | --links | [--portable] (--tray [--demo] | --panel | --demo | --preview | --import FILE | --export FILE)"
             );
             return ExitCode::from(2);
         }
