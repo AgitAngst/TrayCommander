@@ -13,6 +13,8 @@ fn main() {
     println!("cargo:rustc-link-lib=static=probe");
     for lib in [
         "user32",
+        "gdi32",
+        "advapi32",
         "shell32",
         "ole32",
         "oleaut32",

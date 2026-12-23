@@ -8,6 +8,12 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let portable = args.first().is_some_and(|s| s == "--portable");
     match &args[usize::from(portable)..] {
+        [arg] if arg == "--panel" || arg == "--demo" => {
+            if let Err(reason) = tray_commander::rules::panel::show(portable, arg == "--demo") {
+                eprintln!("Panel error: {reason}");
+                return ExitCode::FAILURE;
+            }
+        }
         [arg, path] if arg == "--import" || arg == "--export" => {
             if let Err(reason) =
                 tray_commander::rules::transfer(portable, arg == "--import", Path::new(path))
@@ -71,7 +77,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: tray-commander --probe | --owners | --links | [--portable] (--preview | --import FILE | --export FILE)"
+                "Usage: tray-commander --probe | --owners | --links | [--portable] (--panel | --demo | --preview | --import FILE | --export FILE)"
             );
             return ExitCode::from(2);
         }

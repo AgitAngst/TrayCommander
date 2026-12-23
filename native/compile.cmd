@@ -12,4 +12,6 @@ cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Gy /Fo"%OUT_DIR%\owners.obj" na
 if errorlevel 1 exit /b 1
 cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Gy /Fo"%OUT_DIR%\fixture.obj" native\fixture.cpp
 if errorlevel 1 exit /b 1
-lib /nologo /out:"%OUT_DIR%\probe.lib" "%OUT_DIR%\probe.obj" "%OUT_DIR%\owners.obj" "%OUT_DIR%\fixture.obj"
+cl /nologo /c /std:c++17 /utf-8 /W4 /WX /O1 /MT /Gy /Fo"%OUT_DIR%\panel.obj" native\panel.cpp
+if errorlevel 1 exit /b 1
+lib /nologo /out:"%OUT_DIR%\probe.lib" "%OUT_DIR%\probe.obj" "%OUT_DIR%\owners.obj" "%OUT_DIR%\fixture.obj" "%OUT_DIR%\panel.obj"

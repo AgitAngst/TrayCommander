@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Added a native Windows panel preview with `--panel`, `--portable --panel` and a standalone `--demo` with fictional applications. The panel reads the selected profile once and leaves settings and third-party tray icons untouched.
+- Added collapsible sections, three-level folder navigation, six-column pages, temporary profile switching and case-insensitive filename search across the profile.
+- Added English and Russian controls, system/light/dark themes, keyboard navigation and filename feedback on focus, hover or click. Configured apps use letter tiles; demo icons use Windows fonts.
+- Kept the panel session temporary: no background service, app launch, click forwarding or persistent tray buttons.
+
 ## 0.4.0
 
 - Added `--links` to cross-check stable registrations against unique physical button rectangles in an isolated DPI-aware worker.

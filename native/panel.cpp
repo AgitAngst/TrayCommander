@@ -1,0 +1,394 @@
+#define WIN32_LEAN_AND_MEAN
+#define UNICODE
+#include <windows.h>
+#include <cwchar>
+
+using Emit = void (*)(int, size_t, const wchar_t*);
+using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
+enum { Mode=1, Options, Search, Profile, Prev, Next, First=10, Slots=36 };
+struct Colors { COLORREF bg, face, card, raised, text, weak, accent, edge; };
+constexpr Colors dark = {0x110f0f,0x181616,0x1f1c1c,0x292525,0xeeecec,0xa8a0a0,0xf89e6c,0x443d3d};
+constexpr Colors light = {0xf4f3f3,0xfafafa,0xffffff,0xf2f0f0,0x1a1717,0x5d5555,0xd05f2a,0xd0cbcb};
+struct Slot { size_t index; int kind; };
+struct Panel {
+    HWND win, edit;
+    HFONT font, bold, small;
+    HBRUSH field;
+    HMENU profiles;
+    Colors colors;
+    void* model;
+    Update update;
+    const wchar_t* version;
+    bool demo, en, folders, busy, menu, searching;
+    int dpi, theme, page, lines, column, used, hover;
+    Slot slots[Slots];
+    wchar_t query[257], status[512];
+};
+// Единственный цикл сообщений процесса панели; данные не переживают show_panel.
+static thread_local Panel* current;
+static int px(int n) { return MulDiv(n,current->dpi,96); }
+static const wchar_t* tr(const wchar_t* ru,const wchar_t* en) { return current->en ? en : ru; }
+static HWND child(int id) { return GetDlgItem(current->win,id); }
+static void theme() {
+    auto& p=*current;
+    DWORD value=1, size=sizeof(value);
+    RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&value,&size);
+    p.colors=(p.theme==1 || (!p.theme && !value)) ? dark : light;
+    if (p.field) DeleteObject(p.field);
+    p.field=CreateSolidBrush(p.colors.face);
+}
+static void place(HWND h,int x,int y,int w,int height) {
+    MoveWindow(h,px(x),px(y),px(x+w)-px(x),px(y+height)-px(y),FALSE);
+}
+static void emit(int kind,size_t index,const wchar_t* text) {
+    auto& p=*current;
+    if (kind<2) {
+        wchar_t escaped[520]{};
+        int n=0;
+        for (auto s=text; *s && n<518; ++s) {
+            if (*s==L'&') escaped[n++]=L'&';
+            escaped[n++]=*s;
+        }
+        AppendMenuW(p.profiles,MF_STRING | (kind ? MF_CHECKED : 0),index+1,escaped);
+        if (kind) {
+            wchar_t title[300];
+            swprintf_s(title,L"%s  ▾",text);
+            SetWindowTextW(child(Profile),title);
+        }
+        return;
+    }
+    bool app=kind==3;
+    if (!app || !p.column) ++p.lines;
+    int line=p.lines-1, col=p.column;
+    p.column=app ? (col+1)%6 : 0;
+    if (line/6!=p.page || p.used>=Slots) return;
+    HWND h=child(First+p.used);
+    p.slots[p.used++]={index,kind};
+    place(h,12+(app ? col*54 : 0),(p.searching ? 88 : 60)+line%6*40,app ? 50 : 320,36);
+    SetWindowTextW(h,text);
+    EnableWindow(h,kind!=4);
+    ShowWindow(h,SW_SHOWNA);
+}
+static void refresh(int action=0,size_t index=0) {
+    auto& p=*current;
+    if (p.busy) return;
+    p.busy=true;
+    if (action==1 || action==2) {
+        SetWindowTextW(p.edit,L"");
+        p.searching=false;
+    }
+    ShowWindow(p.edit,p.searching ? SW_SHOWNA : SW_HIDE);
+    int len=GetWindowTextW(p.edit,p.query,257);
+    if (p.profiles) DestroyMenu(p.profiles);
+    p.profiles=CreatePopupMenu();
+    p.lines=p.column=p.used=0;
+    p.hover=0;
+    p.status[0]=0;
+    SetWindowTextW(child(Mode),p.folders ? tr(L"Секции",L"Sections") : tr(L"Папки",L"Folders"));
+    p.update(p.model,action,index,p.query,len,p.en,emit);
+    for (int i=p.used;i<Slots;++i) ShowWindow(child(First+i),SW_HIDE);
+    if (p.page && !p.used) {
+        p.page=0;
+        p.busy=false;
+        refresh();
+        return;
+    }
+    ShowWindow(child(Prev),p.page ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(child(Next),p.lines>6*(p.page+1) ? SW_SHOWNA : SW_HIDE);
+    if (!IsWindowVisible(GetFocus()) || !IsWindowEnabled(GetFocus()))
+        SetFocus(p.searching ? p.edit : child(Mode));
+    p.busy=false;
+    RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+}
+static RECT rect(int x,int y,int w,int h) { return {px(x),px(y),px(x+w),px(y+h)}; }
+static void fill(HDC dc,RECT r,COLORREF color) {
+    SetDCBrushColor(dc,color);
+    FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+static void text(HDC dc,RECT r,const wchar_t* s,HFONT font,COLORREF color,UINT align=DT_LEFT) {
+    auto old=SelectObject(dc,font);
+    SetBkMode(dc,TRANSPARENT);
+    SetTextColor(dc,color);
+    DrawTextW(dc,s,-1,&r,align|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+    SelectObject(dc,old);
+}
+static void paint(HDC dc) {
+    auto& p=*current;
+    auto c=p.colors;
+    fill(dc,rect(0,0,344,404),c.bg);
+    fill(dc,rect(0,0,344,48),c.face);
+    fill(dc,rect(0,350,344,54),c.face);
+    fill(dc,rect(0,349,344,1),c.edge);
+    fill(dc,rect(12,16,18,6),c.accent);
+    fill(dc,rect(12,25,7,6),c.accent);
+    fill(dc,rect(22,25,8,6),c.accent);
+    text(dc,rect(38,0,133,48),L"Tray Commander",p.bold,c.text);
+    text(dc,rect(172,0,46,48),p.version,p.small,c.weak);
+    if (p.searching) {
+        fill(dc,rect(12,54,320,28),GetFocus()==p.edit ? c.accent : c.edge);
+        fill(dc,rect(13,55,318,26),c.face);
+    }
+    if (!p.used) {
+        text(dc,rect(12,171,320,36),*p.query ? tr(L"Совпадений нет",L"No matches") :
+            tr(L"Добавьте правила panel или group",L"Add panel or group rules"),p.font,c.weak,DT_CENTER);
+    }
+    wchar_t name[512]{};
+    int id=p.hover ? p.hover : GetDlgCtrlID(GetFocus());
+    if (id>=First && id<First+p.used && p.slots[id-First].kind==3)
+        GetWindowTextW(child(id),name,512);
+    text(dc,rect(12,326,320,22),*name ? name : *p.status ? p.status :
+        (p.demo ? tr(L"Демо · вымышленные приложения",L"Demo · fictional apps") :
+        tr(L"Предпросмотр · без запуска",L"Preview · no app launches")),p.small,c.weak);
+    wchar_t info[64];
+    if (p.lines>6) swprintf_s(info,L"%d / %d",p.page+1,(p.lines+5)/6);
+    else wcscpy_s(info,tr(L"Ввод для поиска",L"Type to search"));
+    text(dc,rect(170,350,p.lines>6 ? 78 : 162,54),info,p.small,c.weak,DT_RIGHT);
+}
+// Пиктограммы деморежима не требуют загрузки ресурсов из сторонних EXE.
+static const wchar_t* symbol(const wchar_t* name) {
+    struct Example { const wchar_t* name; const wchar_t* glyph; };
+    static constexpr Example examples[]={
+        {L"wireleaf.exe",L"\ue8bd"},{L"postbox.exe",L"\ue715"},{L"relay.exe",L"\ue724"},
+        {L"wave.exe",L"\ue7f6"},{L"lens.exe",L"\ue722"},{L"screen.exe",L"\ue7f4"},
+        {L"pocket.exe",L"\ue8ea"},{L"nimbus.exe",L"\ue753"},{L"pulse.exe",L"\ue9d9"},
+        {L"tile.exe",L"\ue8a9"},{L"mixer.exe",L"\ue9e9"}
+    };
+    for (auto& item:examples) if (!wcscmp(name,item.name)) return item.glyph;
+    return nullptr;
+}
+static void draw(const DRAWITEMSTRUCT& d) {
+    auto& p=*current;
+    auto c=p.colors;
+    bool slot=d.CtlID>=First, app=slot && p.slots[d.CtlID-First].kind==3;
+    bool focus=GetFocus()==d.hwndItem;
+    auto dc=d.hDC;
+    RECT r=d.rcItem;
+    fill(dc,r,slot ? c.bg : c.face);
+    auto bg=(d.itemState&ODS_SELECTED) ? c.edge : p.hover==static_cast<int>(d.CtlID) ? c.raised : app ? c.card : slot ? c.bg : c.raised;
+    auto pen=SelectObject(dc,GetStockObject(DC_PEN));
+    auto brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+    SetDCPenColor(dc,focus ? c.accent : bg);
+    SetDCBrushColor(dc,bg);
+    RoundRect(dc,0,0,r.right,r.bottom,px(12),px(12));
+    SelectObject(dc,pen);
+    SelectObject(dc,brush);
+    wchar_t title[1024];
+    GetWindowTextW(d.hwndItem,title,1024);
+    if (app && p.demo) {
+        if (auto glyph=symbol(title)) {
+            auto face=CreateFontW(-px(19),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,
+                0,0,CLEARTYPE_QUALITY,0,L"Segoe MDL2 Assets");
+            text(dc,r,glyph,face,focus || d.CtlID%3==2 ? c.accent : c.text,DT_CENTER);
+            DeleteObject(face);
+            return;
+        }
+    }
+    if (app) {
+        title[2]=0;
+        CharUpperBuffW(title,1);
+    }
+    InflateRect(&r,-px(5),0);
+    text(dc,r,title,slot ? p.bold : p.font,app ? c.accent : c.text,slot && !app ? DT_LEFT : DT_CENTER);
+}
+static void choose(bool options) {
+    auto& p=*current;
+    HMENU m=options ? CreatePopupMenu() : p.profiles;
+    if (options) {
+        const wchar_t* names[]={tr(L"Системная",L"System"),tr(L"Тёмная",L"Dark"),tr(L"Светлая",L"Light"),L"Русский",L"English"};
+        for (int i=0;i<5;++i) {
+            if (i==3) AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(m,MF_STRING | ((i==p.theme || i==3+p.en) ? MF_CHECKED : 0),i+1,names[i]);
+        }
+    }
+    RECT r{};
+    GetWindowRect(child(options ? Options : Profile),&r);
+    p.menu=true;
+    int n=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY|(options ? TPM_RIGHTALIGN : TPM_BOTTOMALIGN),
+        options ? r.right : r.left,options ? r.bottom : r.top,0,p.win,nullptr);
+    p.menu=false;
+    if (options) DestroyMenu(m);
+    if (!n) return;
+    if (options) {
+        if (n<=3) { p.theme=n-1; theme(); }
+        else p.en=n==5;
+        refresh();
+    } else { p.page=0; refresh(1,n-1); }
+}
+static void command(int id) {
+    auto& p=*current;
+    if (id==Options || id==Profile) choose(id==Options);
+    else if (id==Mode) { p.folders=!p.folders; p.page=0; refresh(2); }
+    else if (id==Prev || id==Next) {
+        if (id==Prev && p.page) --p.page;
+        else if (id==Next && p.lines>6*(p.page+1)) ++p.page;
+        else return;
+        refresh();
+    } else if (id>=First && id<First+p.used) {
+        auto slot=p.slots[id-First];
+        if (slot.kind==2) refresh(3,slot.index);
+        if (slot.kind==3) {
+            GetWindowTextW(child(id),p.status,512);
+            InvalidateRect(p.win,nullptr,FALSE);
+        }
+    }
+}
+static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
+    auto& p=*current;
+    switch (msg) {
+    case WM_ACTIVATE:
+        if (LOWORD(wp)==WA_INACTIVE && !p.menu && !p.busy) PostMessageW(w,WM_CLOSE,0,0);
+        break;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        paint(BeginPaint(w,&ps));
+        EndPaint(w,&ps);
+        return 0;
+    }
+    case WM_DRAWITEM: draw(*reinterpret_cast<DRAWITEMSTRUCT*>(lp)); return TRUE;
+    case WM_CTLCOLOREDIT: {
+        auto dc=reinterpret_cast<HDC>(wp);
+        SetTextColor(dc,p.colors.text);
+        SetBkColor(dc,p.colors.face);
+        return reinterpret_cast<LRESULT>(p.field);
+    }
+    case WM_SETTINGCHANGE:
+        if (!p.theme && p.edit) { theme(); refresh(); }
+        return 0;
+    case WM_MOUSEWHEEL: command(GET_WHEEL_DELTA_WPARAM(wp)>0 ? Prev : Next); return 0;
+    case WM_COMMAND:
+        if (p.busy) return 0;
+        if (LOWORD(wp)==Search) {
+            if (HIWORD(wp)==EN_CHANGE) { p.page=0; p.searching=true; refresh(); }
+            else InvalidateRect(w,nullptr,FALSE);
+        } else if (HIWORD(wp)==BN_CLICKED) command(LOWORD(wp));
+        else if (HIWORD(wp)==BN_SETFOCUS || HIWORD(wp)==BN_KILLFOCUS)
+            InvalidateRect(w,nullptr,FALSE);
+        return 0;
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(w,msg,wp,lp);
+}
+static HFONT font(int size,bool bold=false) {
+    return CreateFontW(-px(size),0,0,0,bold ? FW_SEMIBOLD : FW_NORMAL,0,0,0,DEFAULT_CHARSET,
+        0,0,CLEARTYPE_QUALITY,0,bold ? L"Segoe UI Semibold" : L"Segoe UI");
+}
+static bool controls(Panel& p) {
+    for (int id=1;id<First+Slots;++id) {
+        if (id>Next && id<First) continue;
+        bool edit=id==Search;
+        HWND h=CreateWindowExW(0,edit ? L"EDIT" : L"BUTTON",L"",
+            WS_CHILD|WS_TABSTOP|(id<First ? WS_VISIBLE : 0)|(edit ? ES_AUTOHSCROLL : BS_OWNERDRAW|BS_NOTIFY),
+            0,0,0,0,p.win,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
+        if (!h) return false;
+        SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(p.font),FALSE);
+        if (edit) p.edit=h;
+    }
+    SendMessageW(p.edit,EM_SETLIMITTEXT,256,0);
+    place(child(Mode),218,9,78,30);
+    place(child(Options),300,9,32,30);
+    SetWindowTextW(child(Options),L"•••");
+    place(p.edit,20,58,304,21);
+    place(child(Profile),12,362,152,30);
+    place(child(Prev),256,362,36,30);
+    place(child(Next),296,362,36,30);
+    SetWindowTextW(child(Prev),L"‹");
+    SetWindowTextW(child(Next),L"›");
+    return true;
+}
+static bool run(Panel& p) {
+    WNDCLASSW cls{};
+    cls.lpfnWndProc=proc;
+    cls.hInstance=GetModuleHandleW(nullptr);
+    cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    cls.lpszClassName=L"TrayCommanderPanel";
+    if (!RegisterClassW(&cls)) return false;
+    RECT work{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)) return false;
+    p.dpi=static_cast<int>(GetDpiForSystem());
+    if (work.bottom-work.top<px(420) || work.right-work.left<px(360))
+        p.dpi=min((work.bottom-work.top)*96/420,(work.right-work.left)*96/360);
+    p.font=font(14); p.bold=font(14,true); p.small=font(12);
+    theme();
+    p.busy=true;
+    p.win=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,cls.lpszClassName,L"Tray Commander",
+        WS_POPUP|WS_CLIPCHILDREN,work.right-px(352),work.bottom-px(412),px(344),px(404),
+        nullptr,nullptr,cls.hInstance,nullptr);
+    if (!p.win || !controls(p)) return false;
+    p.busy=false;
+    refresh();
+    ShowWindow(p.win,SW_SHOW);
+    SetForegroundWindow(p.win);
+    SetFocus(child(Mode));
+    MSG m{};
+    int result;
+    while ((result=GetMessageW(&m,nullptr,0,0))>0) {
+        if (m.message==WM_MOUSEMOVE || m.message==WM_MOUSELEAVE || m.message==WM_KEYDOWN) {
+            int id=m.message==WM_MOUSEMOVE && m.hwnd!=p.win ? GetDlgCtrlID(m.hwnd) : 0;
+            if (m.message==WM_MOUSELEAVE && GetDlgCtrlID(m.hwnd)!=p.hover) continue;
+            if (id!=p.hover) {
+                if (p.hover) InvalidateRect(child(p.hover),nullptr,FALSE);
+                p.hover=id;
+                if (id) {
+                    TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,m.hwnd,0};
+                    TrackMouseEvent(&t);
+                    InvalidateRect(m.hwnd,nullptr,FALSE);
+                }
+                InvalidateRect(p.win,nullptr,FALSE);
+            }
+        }
+        if (m.message==WM_KEYDOWN) {
+            if (m.wParam==VK_ESCAPE) {
+                if (p.searching) {
+                    p.busy=true;
+                    SetWindowTextW(p.edit,L"");
+                    p.busy=p.searching=false;
+                    p.page=0;
+                    refresh();
+                }
+                else DestroyWindow(p.win);
+                continue;
+            }
+            if (m.wParam==VK_TAB) {
+                SetFocus(GetNextDlgTabItem(p.win,GetFocus(),GetKeyState(VK_SHIFT)<0));
+                continue;
+            }
+            if (m.wParam==VK_RETURN) {
+                if (GetFocus()!=p.edit) command(GetDlgCtrlID(GetFocus()));
+                else for (int i=0;i<p.used;++i) if (p.slots[i].kind==3) { command(First+i); break; }
+                continue;
+            }
+            if (GetKeyState(VK_CONTROL)<0 && (m.wParam=='F' || m.wParam=='K')) {
+                p.searching=true;
+                refresh();
+                SetFocus(p.edit);
+                SendMessageW(p.edit,EM_SETSEL,0,-1);
+                continue;
+            }
+        }
+        if (m.message==WM_CHAR && m.hwnd!=p.edit && m.wParam>32) {
+            p.searching=true;
+            refresh();
+            SetFocus(p.edit);
+            m.hwnd=p.edit;
+        }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    return result==0;
+}
+extern "C" bool show_panel(void* ctx,Update update,const wchar_t* version,bool demo) {
+    SetProcessDPIAware();
+    Panel p{};
+    current=&p;
+    p.model=ctx; p.update=update; p.version=version; p.demo=demo;
+    p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
+    bool ok=run(p);
+    if (IsWindow(p.win)) DestroyWindow(p.win);
+    if (p.profiles) DestroyMenu(p.profiles);
+    DeleteObject(p.field); DeleteObject(p.font); DeleteObject(p.bold); DeleteObject(p.small);
+    UnregisterClassW(L"TrayCommanderPanel",GetModuleHandleW(nullptr));
+    current=nullptr;
+    return ok;
+}
