@@ -75,17 +75,20 @@ def check(exe):
         rows(4)
         user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
         user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-        bottom = None
+        time.sleep(0.12)
+        previous = None
         for i, name in enumerate(("wave.exe", "lens.exe", "screen.exe", "pocket.exe")):
             button = user.GetDlgItem(w, 10+i)
             buf = ct.create_unicode_buffer(256)
             user.SendMessageW(button, 13, len(buf), ct.addressof(buf))
             rect = wt.RECT()
             user.GetWindowRect(button, ct.byref(rect))
-            if buf.value != name or (bottom is not None and rect.top < bottom):
-                raise RuntimeError("Expected vertically stacked app names")
-            bottom = rect.bottom
-        post(0x111, 1)  # Открыть группу в сетке
+            if buf.value != name or (previous and (rect.left < previous.right or rect.top != previous.top)):
+                raise RuntimeError("Expected named icons in a single row")
+            previous = rect
+        if user.IsWindowVisible(user.GetDlgItem(w, 1)):
+            raise RuntimeError("Unexpected toolbar in icon grid")
+        post(0x111, 10)  # Открыть группу в редакторе
         rows(5)
         post(CALLBACK, 0, (1 << 16) | 0x401)  # NIN_KEYSELECT: корень
         rows(14)

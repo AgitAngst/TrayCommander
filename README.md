@@ -15,7 +15,7 @@ Download `tray-commander.exe` from [Releases](https://github.com/AgitAngst/TrayC
 
 The first command opens a temporary panel. The second starts a resident demo with a main button and three group buttons. Right-click a Tray Commander button and select **Exit** to stop it.
 
-Click a numbered tray button for a list of icons and filenames above it. Choose **Open group** to edit the grid. The main tray button opens the full panel.
+Click a numbered tray button for a compact grid of icons above it. Hover for filenames. Right-click the number and choose **Open group** to edit the group. The main tray button opens the full panel.
 
 Click **+ Group** to create a group. Right-click its heading to create a subgroup, rename or delete it. Drop on the left or right edge of a tile to insert before or after it. Drop in the center to swap within a group or join the destination group. The panel header moves a tile back to the root.
 

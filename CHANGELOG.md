@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Replaced the vertical tray group list with a rounded, content-sized grid inspired by Windows 11. Each row fits up to five icons. Filenames remain available as tooltips and accessible button names.
+- Added a 170 ms upward slide and fade with cubic easing. Windows client-area animation preferences are respected. The animation timer stops on completion or dismissal.
+- Browse up to 30 icons per page, move focus with arrow keys and navigate larger groups with the mouse wheel or Page Up / Page Down. The empty state keeps an explicit Open group button.
+- Retained the editable panel through the tray context menu and icon selection. Updated the desktop checks for icon placement and editor access.
+
 ## 1.1.0
 
 - Left-click a numbered tray button to open a vertical list above it. Each row pairs an executable name with its small icon, a demo symbol or a fallback initial. The list includes nested apps even when the corresponding sections are collapsed.

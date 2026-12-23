@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #include <windows.h>
+#include <commctrl.h>
 #include <cwchar>
 #include <initializer_list>
 #include <stdint.h>
@@ -12,6 +13,7 @@ using Reorder = int (*)(void*,size_t,size_t,int);
 using EditGroup = int (*)(void*,int,size_t,wchar_t*,size_t);
 using Detect = int (*)(void*);
 constexpr int automatic=1000000;
+constexpr int columns=5, capacity=columns*6;
 enum { Mode=1, Options, Search, Profile, Prev, Next, Add, Save, Cancel, First=10, Slots=36 };
 struct Colors { COLORREF bg, face, card, raised, text, weak, accent, edge; };
 constexpr Colors dark = {0x110f0f,0x181616,0x1f1c1c,0x292525,0xeeecec,0xa8a0a0,0xf89e6c,0x443d3d};
@@ -40,7 +42,11 @@ struct Panel {
     Slot slots[Slots];
     bool flyout;
     RECT normal;
-    HICON icons[8];
+    HICON icons[capacity];
+    HWND tips;
+    POINT destination;
+    DWORD started;
+    bool animating;
     wchar_t query[257], status[512];
 };
 // Единственный цикл сообщений процесса панели; данные не переживают show_panel.
@@ -63,12 +69,22 @@ static void place(HWND h,int x,int y,int w,int height) {
 static void emit(int kind,size_t index,const wchar_t* text) {
     auto& p=*current;
     if (kind==7) {
-        if (p.lines++/8!=p.page) return;
+        if (p.lines++/capacity!=p.page) return;
         int row=p.used++;
         HWND h=child(First+row);
         p.slots[row]={0,7,0};
-        place(h,6,42+row*38,252,36);
-        SetWindowTextW(h,wcsrchr(text,L'\\')+1);
+        place(h,6+(row%columns)*40,6+(row/columns)*40,36,36);
+        auto name=wcsrchr(text,L'\\')+1;
+        SetWindowTextW(h,name);
+        if (p.tips) {
+            TOOLINFOW ti{};
+            ti.cbSize=sizeof(ti);
+            ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
+            ti.hwnd=p.win;
+            ti.uId=reinterpret_cast<UINT_PTR>(h);
+            ti.lpszText=const_cast<wchar_t*>(name);
+            SendMessageW(p.tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&ti));
+        }
         if (!p.demo) {
             wchar_t drive[]={text[0],L':',L'\\',0};
             if (GetDriveTypeW(drive)==DRIVE_FIXED)
@@ -117,24 +133,66 @@ static void emit(int kind,size_t index,const wchar_t* text) {
     ShowWindow(h,SW_SHOWNA);
 }
 static void clearIcons(Panel& p) {
+    if (p.tips) DestroyWindow(p.tips);
+    p.tips=nullptr;
     for (auto& icon:p.icons) {
         if (icon) DestroyIcon(icon);
         icon=nullptr;
     }
 }
+static void finishMotion(Panel& p) {
+    if (!p.animating) return;
+    KillTimer(p.win,3);
+    p.animating=false;
+    SetWindowPos(p.win,nullptr,p.destination.x,p.destination.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+    SetLayeredWindowAttributes(p.win,0,255,LWA_ALPHA);
+}
+static void motion(Panel& p) {
+    if (!p.animating) return;
+    DWORD elapsed=GetTickCount()-p.started;
+    if (elapsed>=170) {finishMotion(p);return;}
+    // Кубическое замедление, конечная точка не зависит от частоты таймера.
+    double t=1.0-elapsed/170.0;
+    double remaining=t*t*t;
+    int dy=static_cast<int>(px(14)*remaining+0.5);
+    SetWindowPos(p.win,nullptr,p.destination.x,p.destination.y+dy,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+    SetLayeredWindowAttributes(p.win,0,static_cast<BYTE>(255-240*remaining),LWA_ALPHA);
+}
+static void startMotion(Panel& p) {
+    BOOL enabled=FALSE;
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0) || !enabled) return;
+    auto style=GetWindowLongPtrW(p.win,GWL_EXSTYLE);
+    if (!SetWindowLongPtrW(p.win,GWL_EXSTYLE,style|WS_EX_LAYERED)) return;
+    p.animating=true;
+    p.started=GetTickCount();
+    if (!SetTimer(p.win,3,15,nullptr)) {finishMotion(p);return;}
+    motion(p);
+}
 static void listGroup(Panel& p) {
+    finishMotion(p);
     clearIcons(p);
+    INITCOMMONCONTROLSEX init{sizeof(init),ICC_WIN95_CLASSES};
+    InitCommonControlsEx(&init);
+    p.tips=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE,TOOLTIPS_CLASSW,nullptr,
+        WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,
+        p.win,nullptr,GetModuleHandleW(nullptr),nullptr);
     p.lines=p.used=p.hover=0;
     for (int i=1;i<First+Slots;++i) ShowWindow(child(i),SW_HIDE);
     p.update(p.model,6,p.tray.opened,L"",0,p.en,emit);
-    int bottom=42+max(1,p.used)*38;
-    place(child(Mode),6,bottom+4,168,30);
-    SetWindowTextW(child(Mode),tr(L"Открыть группу",L"Open group"));
-    ShowWindow(child(Mode),SW_SHOWNA);
-    place(child(Prev),182,bottom+4,36,30);
-    place(child(Next),222,bottom+4,36,30);
-    if (p.page) ShowWindow(child(Prev),SW_SHOWNA);
-    if (p.lines>8*(p.page+1)) ShowWindow(child(Next),SW_SHOWNA);
+    int rows=max(1,(min(capacity,p.lines)+columns-1)/columns);
+    int bottom=8+rows*40;
+    if (!p.used) {
+        place(child(Mode),6,40,196,30);
+        SetWindowTextW(child(Mode),tr(L"Открыть группу",L"Open group"));
+        ShowWindow(child(Mode),SW_SHOWNA);
+        bottom=76;
+    } else if (p.lines>capacity) {
+        place(child(Prev),6,bottom,36,28);
+        place(child(Next),166,bottom,36,28);
+        if (p.page) ShowWindow(child(Prev),SW_SHOWNA);
+        if (p.lines>capacity*(p.page+1)) ShowWindow(child(Next),SW_SHOWNA);
+        bottom+=34;
+    }
     NOTIFYICONIDENTIFIER key{};
     key.cbSize=sizeof(key);
     key.hWnd=p.win;
@@ -148,14 +206,22 @@ static void listGroup(Panel& p) {
     monitor.cbSize=sizeof(monitor);
     GetMonitorInfoW(MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST),&monitor);
     auto work=monitor.rcWork;
-    int width=px(264), height=px(bottom+40);
+    int width=px(8+40*(p.used ? min(columns,p.lines) : columns)), height=px(bottom);
     int x=max(work.left,min(pt.x-width/2,work.right-width));
-    int y=max(work.top,min(pt.y-px(6),work.bottom-px(6))-height);
+    int y=max(work.top,min(pt.y-px(8),work.bottom-px(12))-height);
+    p.destination={x,y};
     SetWindowPos(p.win,nullptr,x,y,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
+    auto region=CreateRoundRectRgn(0,0,width+1,height+1,px(16),px(16));
+    if (region && !SetWindowRgn(p.win,region,FALSE)) DeleteObject(region);
     RedrawWindow(p.win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
 static void leaveList(Panel& p) {
     if (!p.flyout) return;
+    finishMotion(p);
+    // Снимаем слой только после скрытия, чтобы последний кадр не мигал.
+    auto style=GetWindowLongPtrW(p.win,GWL_EXSTYLE);
+    if (style&WS_EX_LAYERED) SetWindowLongPtrW(p.win,GWL_EXSTYLE,style&~static_cast<LONG_PTR>(WS_EX_LAYERED));
+    SetWindowRgn(p.win,nullptr,FALSE);
     p.flyout=false;
     clearIcons(p);
     auto r=p.normal;
@@ -232,17 +298,17 @@ static void text(HDC dc,RECT r,const wchar_t* s,HFONT font,COLORREF color,UINT a
 static void paint(HDC dc) {
     auto& p=*current;
     auto c=p.colors;
-    fill(dc,rect(0,0,344,404),c.bg);
     if (p.flyout) {
-        fill(dc,rect(0,0,264,38),c.face);
-        text(dc,rect(16,0,172,38),p.tray.names[p.tray.opened],p.bold,c.text);
-        wchar_t count[32];
-        if (p.lines>8) swprintf_s(count,L"%d / %d",p.page+1,(p.lines+7)/8);
-        else swprintf_s(count,L"%d",p.lines);
-        text(dc,rect(188,0,60,38),count,p.small,c.weak,DT_RIGHT);
-        if (!p.used) text(dc,rect(16,42,232,36),tr(L"В группе нет приложений",L"No apps in this group"),p.font,c.weak);
+        fill(dc,rect(0,0,344,404),c.bg==dark.bg ? RGB(38,40,44) : RGB(226,234,238));
+        if (p.lines>capacity) {
+            wchar_t count[32];
+            swprintf_s(count,L"%d / %d",p.page+1,(p.lines+capacity-1)/capacity);
+            text(dc,rect(44,248,120,28),count,p.small,c.weak,DT_CENTER);
+        }
+        if (!p.used) text(dc,rect(4,2,200,36),tr(L"В группе нет приложений",L"No apps in this group"),p.font,c.weak,DT_CENTER);
         return;
     }
+    fill(dc,rect(0,0,344,404),c.bg);
     fill(dc,rect(0,0,344,48),c.face);
     if (!p.editing) {
         fill(dc,rect(0,350,344,54),c.face);
@@ -326,6 +392,9 @@ static void draw(const DRAWITEMSTRUCT& d) {
     bool focus=GetFocus()==d.hwndItem || static_cast<int>(d.CtlID)==p.drop;
     auto dc=d.hDC;
     RECT r=d.rcItem;
+    if (p.flyout) {
+        c.bg=c.face=c.bg==dark.bg ? RGB(38,40,44) : RGB(226,234,238);
+    }
     fill(dc,r,slot || p.editing ? c.bg : c.face);
     auto bg=(d.itemState&ODS_SELECTED) ? c.edge : p.hover==static_cast<int>(d.CtlID) ? c.raised : app ? c.card : slot ? c.bg : c.raised;
     bool primary=d.CtlID==Save && p.editing!=4;
@@ -344,20 +413,18 @@ static void draw(const DRAWITEMSTRUCT& d) {
     }
     wchar_t title[1024];
     GetWindowTextW(d.hwndItem,title,1024);
-    if (p.flyout && slot && d.CtlID<First+8 && p.slots[d.CtlID-First].kind==7) {
+    if (p.flyout && slot && d.CtlID<First+capacity && p.slots[d.CtlID-First].kind==7) {
         auto icon=p.icons[d.CtlID-First];
-        if (icon) DrawIconEx(dc,px(10),px(9),icon,px(18),px(18),0,nullptr,DI_NORMAL);
+        if (icon) DrawIconEx(dc,px(10),px(10),icon,px(16),px(16),0,nullptr,DI_NORMAL);
         else {
             auto glyph=p.demo ? symbol(title) : nullptr;
             wchar_t initial[]={title[0],0};
             CharUpperBuffW(initial,1);
             auto face=glyph ? CreateFontW(-px(18),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,
                 0,0,CLEARTYPE_QUALITY,0,L"Segoe MDL2 Assets") : nullptr;
-            text(dc,rect(6,0,26,36),glyph ? glyph : initial,face ? face : p.bold,c.accent,DT_CENTER);
+            text(dc,r,glyph ? glyph : initial,face ? face : p.bold,c.accent,DT_CENTER);
             if (face) DeleteObject(face);
         }
-        CharUpperBuffW(title,1);
-        text(dc,rect(40,0,202,36),title,p.font,c.text);
         return;
     }
     if (app && p.demo) {
@@ -530,7 +597,7 @@ static void command(int id) {
         if (id==Mode || (id>=First && id<First+p.used)) openTray(p.tray.opened);
         else {
             if (id==Prev && p.page) --p.page;
-            else if (id==Next && p.lines>8*(p.page+1)) ++p.page;
+            else if (id==Next && p.lines>capacity*(p.page+1)) ++p.page;
             else return;
             refresh();
             SetFocus(child(First));
@@ -655,6 +722,7 @@ static bool prepare(Panel& p);
 static void openTray(UINT index,bool list) {
     auto& p=*current;
     if (!p.edit && !prepare(p)) { PostQuitMessage(1); return; }
+    if (IsWindowVisible(p.win)) ShowWindow(p.win,SW_HIDE);
     leaveList(p);
     if (list && index) {
         GetWindowRect(p.win,&p.normal);
@@ -665,9 +733,10 @@ static void openTray(UINT index,bool list) {
     p.tray.opened=index;
     p.tray.recent=false;
     refresh(4,index);
+    if (p.flyout) startMotion(p);
     ShowWindow(p.win,SW_SHOW);
     SetForegroundWindow(p.win);
-    SetFocus(child(p.flyout && p.used ? First : Mode));
+    SetFocus(p.flyout && p.used ? p.win : child(Mode));
 }
 static void trayEvent(WPARAM wp,LPARAM lp) {
     auto& p=*current;
@@ -727,6 +796,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==3) {motion(p);return 0;}
         if (msg==WM_TIMER && wp==2) {follow(false); return 0;}
         if (msg!=WM_TIMER || wp==1) restoreTray();
         return 0;
@@ -877,8 +947,10 @@ static bool run(Panel& p) {
         }
         if (m.message==WM_KEYDOWN) {
             if (p.flyout) {
-                if (m.wParam==VK_UP || m.wParam==VK_DOWN) {
-                    SetFocus(GetNextDlgTabItem(p.win,GetFocus(),m.wParam==VK_UP));
+                if (p.used && (m.wParam==VK_UP || m.wParam==VK_DOWN || m.wParam==VK_LEFT || m.wParam==VK_RIGHT)) {
+                    int i=GetDlgCtrlID(GetFocus())-First;
+                    int delta=m.wParam==VK_UP ? -columns : m.wParam==VK_DOWN ? columns : m.wParam==VK_LEFT ? -1 : 1;
+                    SetFocus(child(First+(i<0 ? 0 : max(0,min(p.used-1,i+delta)))));
                     continue;
                 }
                 if (m.wParam==VK_PRIOR || m.wParam==VK_NEXT) {
@@ -912,7 +984,7 @@ static bool run(Panel& p) {
                 continue;
             }
             if (m.wParam==VK_TAB) {
-                SetFocus(GetNextDlgTabItem(p.win,GetFocus(),GetKeyState(VK_SHIFT)<0));
+                SetFocus(GetNextDlgTabItem(p.win,GetFocus()==p.win ? nullptr : GetFocus(),GetKeyState(VK_SHIFT)<0));
                 continue;
             }
             if (m.wParam==VK_RETURN) {
