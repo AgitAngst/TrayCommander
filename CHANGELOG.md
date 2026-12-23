@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0
+
+- Manage app rules from the options menu. Move a tile to a group or the main panel, change launch confirmation, hide a tile or delete its rule. Hidden rules remain editable.
+- Create, rename and delete profiles. Protect the default profile and update the startup selection when a profile is renamed or removed.
+- Choose an executable to trigger a profile, remove the trigger or save manual or automatic startup selection. Selecting a trigger does not launch it.
+- Clear cached launch approvals on rule or profile edits. Confirm rule removal, hiding and profile deletion before writing.
+
 ## 2.3.0
 
 - Add **Add from tray…** to the options menu in the panel and resident mode. Scan on demand in an isolated worker with a three-second timeout.

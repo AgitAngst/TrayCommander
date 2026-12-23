@@ -72,12 +72,192 @@ pub(super) fn add(panel: &mut Panel, app: &str, group: &str) -> Result<bool> {
     panel.persist(next)
 }
 
+fn rewrite(p: &mut Panel, action: i32, i: usize, value: &str) -> Result<bool> {
+    let index = p.selected;
+    let profile = &p.config.profiles[index];
+    if index == 0 && matches!(action, 21..=24) {
+        return Err("base");
+    }
+    if matches!(action, 20 | 21)
+        && (!crate::rules::label(value)
+            || value == "auto"
+            || p.config
+                .profiles
+                .iter()
+                .enumerate()
+                .any(|(j, b)| (action == 20 || j != index) && b.name.eq_ignore_ascii_case(value)))
+    {
+        return Err("name");
+    }
+    let eol = if p.source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut next = String::new();
+    let mut number = 0;
+    let mut rule = 0;
+    for raw in p.source.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let end = &raw[line.len()..];
+        if line.starts_with("select\t") {
+            let name = match action {
+                25 => Some(profile.name.as_str()),
+                26 => Some("auto"),
+                21 if p.config.manual == Some(index) => Some(value),
+                22 if p.config.manual == Some(index) => Some("base"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                next.push_str(&format!("select\t{name}{end}"));
+                continue;
+            }
+        }
+        if line.starts_with("profile\t") {
+            number += 1
+        }
+        if number != index + 1 {
+            next.push_str(raw);
+            continue;
+        }
+        if action == 22 {
+            continue;
+        }
+        let mut fields: Vec<_> = line.split('\t').collect();
+        if fields[0] == "profile" {
+            match action {
+                21 => fields[1] = value,
+                23 => fields[2] = value,
+                24 => fields[2] = "-",
+                _ => {}
+            }
+        } else if fields[0] == "app" {
+            rule += 1;
+            if rule == i + 1 {
+                match action {
+                    15 => fields[2] = value,
+                    16 => {
+                        fields[3] = if fields[3] == "launch" {
+                            "remember"
+                        } else {
+                            "launch"
+                        }
+                    }
+                    17 => continue,
+                    18 => fields[2] = "hide",
+                    _ => {}
+                }
+            }
+        }
+        next.push_str(&fields.join("\t"));
+        next.push_str(end);
+    }
+    if action == 20 {
+        if !next.ends_with('\n') {
+            next.push_str(eol)
+        }
+        next.push_str(&format!("profile\t{value}\t-{eol}"));
+    }
+    // При удалении последнего профиля старый индекс уже недействителен.
+    if action == 22 {
+        p.selected = 0
+    }
+    let changed = match p.persist(next) {
+        Ok(ok) => ok,
+        Err(e) => {
+            p.selected = index;
+            return Err(e);
+        }
+    };
+    if action == 20 {
+        p.selected = p.config.profiles.len() - 1;
+        p.roots.clear();
+    }
+    if changed {
+        p.approved.clear();
+        p.view.path.clear();
+        p.view.folded.clear();
+    }
+    Ok(changed)
+}
+
+#[test]
+fn profile_lifecycle() {
+    let source = DEFAULT.to_owned();
+    let mut p = Panel {
+        config: parse(&source).unwrap(),
+        source,
+        file: None,
+        selected: 0,
+        roots: vec![],
+        rows: vec![],
+        demo: false,
+        events: Default::default(),
+        view: Default::default(),
+        click: None,
+        approved: Default::default(),
+        picker: Default::default(),
+    };
+    assert!(rewrite(&mut p, 22, 0, "").is_err());
+    rewrite(&mut p, 20, 0, "Work").unwrap();
+    rewrite(&mut p, 25, 0, "").unwrap();
+    rewrite(&mut p, 21, 0, "Test").unwrap();
+    rewrite(&mut p, 23, 0, r"C:\Demo\Test.exe").unwrap();
+    assert_eq!(p.config.manual, Some(1));
+    assert_eq!(
+        p.config.profiles[1].trigger.as_deref(),
+        Some(r"c:\demo\test.exe")
+    );
+    add(&mut p, r"C:\Demo\A.exe", "").unwrap();
+    rewrite(&mut p, 16, 0, "").unwrap();
+    rewrite(&mut p, 18, 0, "").unwrap();
+    assert!(p.source.contains("\thide\tlaunch"));
+    rewrite(&mut p, 15, 0, "group:X").unwrap();
+    assert_eq!(p.roots, ["X"]);
+    rewrite(&mut p, 17, 0, "").unwrap();
+    assert!(p.config.profiles[1].rules.is_empty());
+    rewrite(&mut p, 22, 0, "").unwrap();
+    assert_eq!(p.selected, 0);
+    assert_eq!(p.config.manual, Some(0));
+    rewrite(&mut p, 26, 0, "").unwrap();
+    assert_eq!(p.source, DEFAULT);
+}
 pub(super) fn command(p: &mut Panel, action: i32, i: usize, buf: &mut [u16]) -> i32 {
     if p.demo {
         return -1;
     }
     let profile = &p.config.profiles[p.selected];
     match action {
+        13 => profile.rules.len() as i32,
+        14 => output(buf, profile.rules.get(i).map(|r| &r.app)),
+        19 => output(buf, Some(&profile.name)),
+        27 => i32::from(p.config.profiles.iter().any(|pr| pr.trigger.is_some())),
+        28 => profile.rules.get(i).map_or(-1, |r| {
+            i32::from(r.launch) + 2 * i32::from(r.place == Place::Hide)
+        }),
+        29 => i32::from(profile.trigger.is_some()),
+        15..=18 | 20..=26 => {
+            let value = if action == 15 {
+                let Some(group) = p.picker.destinations.get(buf[0] as usize) else {
+                    return -1;
+                };
+                if group.is_empty() {
+                    "panel".into()
+                } else {
+                    format!("group:{group}")
+                }
+            } else {
+                let len = buf.iter().position(|v| *v == 0).unwrap_or(buf.len());
+                let Ok(s) = String::from_utf16(&buf[..len]) else {
+                    return -1;
+                };
+                if s.chars().any(char::is_control) {
+                    return -4;
+                }
+                s
+            };
+            groups::status(rewrite(p, action, i, &value))
+        }
         6 => {
             p.picker = Picker::default();
             p.picker.job = std::thread::Builder::new().spawn(scan).ok();

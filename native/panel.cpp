@@ -444,7 +444,9 @@ static void paint(HDC dc) {
     text(dc,rect(38,0,133,48),L"Tray Commander",p.bold,c.text);
     text(dc,rect(172,0,46,48),p.version,p.small,c.weak);
     if (p.editing) {
-        auto title=p.editing==4 ? tr(L"Удалить группу?",L"Delete group?") :
+        auto title=p.editing==20 ? tr(L"Новый профиль",L"New profile") :
+            p.editing==21 ? tr(L"Переименовать профиль",L"Rename profile") :
+            p.editing==4 ? tr(L"Удалить группу?",L"Delete group?") :
             p.editing==3 ? tr(L"Переименовать группу",L"Rename group") :
             p.editing==2 ? tr(L"Новая подгруппа",L"New subgroup") : tr(L"Новая группа",L"New group");
         text(dc,rect(16,72,312,28),title,p.bold,c.text);
@@ -770,6 +772,8 @@ static void choose(bool options) {
             AppendMenuW(m,MF_SEPARATOR,0,nullptr);
             AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),21,p.scanning ?
                 tr(L"Чтение трея…",L"Reading tray…") : tr(L"Добавить из трея…",L"Add from tray…"));
+            AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),22,tr(L"Правила приложений…",L"App rules…"));
+            AppendMenuW(m,MF_STRING|(p.scanning ? MF_GRAYED : 0),23,tr(L"Управление профилями…",L"Manage profiles…"));
         }
     }
     RECT r{};
@@ -782,6 +786,8 @@ static void choose(bool options) {
     if (!n) return;
     if (options) {
         if (n==21) {startScan(p);return;}
+        if (n==22) {rulesMenu(p);return;}
+        if (n==23) {profilesMenu(p);return;}
         if (n==18) {
             if (!p.visibilityQuery) notice(tr(L"Скрытие недоступно. Перезапустите программу.",L"Hiding unavailable. Restart the app."),MB_ICONWARNING);
             else p.allowHide=!p.allowHide;
@@ -859,7 +865,10 @@ static void editGroup(int action,int id=0) {
     auto& p=*current;
     if (!p.edit || p.editing || p.busy || p.searching || p.drag) return;
     p.original[0]=0;
-    if (action!=1) {
+    if (action>=20) {
+        if (action==21 && p.group(p.model,19,0,p.original,257)<0) return;
+        p.editingRow=0;
+    } else if (action!=1) {
         if (!heading(id)) return;
         p.editingRow=p.slots[id-First].index;
         if (p.group(p.model,0,p.editingRow,p.original,257)<0) return;
@@ -869,12 +878,12 @@ static void editGroup(int action,int id=0) {
     for (int i=1;i<First+Slots;++i) ShowWindow(child(i),SW_HIDE);
     if (action!=4) {
         place(p.edit,24,165,296,22);
-        SetWindowTextW(p.edit,action==3 ? p.original : L"");
+        SetWindowTextW(p.edit,action==3 || action==21 ? p.original : L"");
         ShowWindow(p.edit,SW_SHOWNA);
         SendMessageW(p.edit,EM_SETSEL,0,-1);
     }
     SetWindowTextW(child(Save),action==4 ? tr(L"Удалить",L"Delete") :
-        action==3 ? tr(L"Сохранить",L"Save") : tr(L"Создать",L"Create"));
+        action==3 || action==21 ? tr(L"Сохранить",L"Save") : tr(L"Создать",L"Create"));
     SetWindowTextW(child(Cancel),tr(L"Отмена",L"Cancel"));
     ShowWindow(child(Save),SW_SHOWNA);
     ShowWindow(child(Cancel),SW_SHOWNA);
@@ -891,6 +900,7 @@ static void endEdit(bool save) {
         int result=p.group(p.model,p.editing,p.editingRow,buf,257);
         if (result<0) {
             auto reason=result==-2 ? tr(L"Файл изменён. Перезапустите программу.",L"File changed. Restart Tray Commander.") :
+                p.editing>=20 && result==-4 ? tr(L"Введите другое имя профиля.",L"Choose a different profile name.") :
                 result==-3 ? tr(L"Группа с таким именем уже есть.",L"A group with this name already exists.") :
                 result==-4 ? tr(L"Введите имя без / и \\ (до 256 байт).",L"Use a name without / or \\ (up to 256 bytes).") :
                 result==-5 ? tr(L"Допустимо до трёх уровней.",L"Only three levels are allowed.") :
@@ -901,6 +911,7 @@ static void endEdit(bool save) {
             return;
         }
     }
+    if (save && p.editing>=20) profileMode(p);
     p.editing=0;
     ShowWindow(child(Save),SW_HIDE);
     ShowWindow(child(Cancel),SW_HIDE);
