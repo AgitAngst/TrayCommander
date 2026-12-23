@@ -108,13 +108,18 @@ static bool readOwners(void* ctx, Emit emit) {
 }
 
 // Снимок процессов даёт имена даже при отказе в чтении полного пути.
-extern "C" bool running_apps(void* ctx, void (*emit)(void*, DWORD, const wchar_t*, unsigned, bool)) {
+extern "C" bool running_apps(void* ctx, void (*emit)(void*, DWORD, const wchar_t*, unsigned, bool),
+    bool (*candidate)(void*,const wchar_t*,unsigned)) {
     HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (list == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W item{};
     item.dwSize = sizeof item;
     BOOL ok = Process32FirstW(list, &item);
     while (ok) {
+        if (candidate && !candidate(ctx,item.szExeFile,static_cast<unsigned>(wcslen(item.szExeFile)))) {
+            ok=Process32NextW(list,&item);
+            continue;
+        }
         wchar_t actual[32768];
         DWORD size = ARRAYSIZE(actual);
         HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, item.th32ProcessID);

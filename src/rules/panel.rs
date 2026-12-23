@@ -166,6 +166,8 @@ unsafe extern "C" {
         ctx: *mut c_void,
         update: Update,
         reorder: extern "C" fn(*mut c_void, usize, usize) -> i32,
+        detect: extern "C" fn(*mut c_void) -> i32,
+        mode: i32,
         version: *const u16,
         demo: bool,
         tray: bool,
@@ -256,6 +258,38 @@ extern "C" fn update(
     }
 }
 
+extern "C" fn candidate(ctx: *mut c_void, name: *const u16, len: u32) -> bool {
+    // SAFETY: Toolhelp передаёт имя и контекст только до возврата.
+    let (list, name) = unsafe {
+        (
+            &*ctx.cast::<Processes>(),
+            std::slice::from_raw_parts(name, len as usize),
+        )
+    };
+    list.candidates
+        .contains(&String::from_utf16_lossy(name).to_lowercase())
+}
+
+fn detect_profile(config: &Config) -> Option<usize> {
+    let mut list = Processes::default();
+    for trigger in config.profiles.iter().filter_map(|p| p.trigger.as_deref()) {
+        list.candidates
+            .insert(trigger.rsplit('\\').next()?.to_string());
+    }
+    if list.candidates.is_empty() {
+        return Some(0);
+    }
+    // SAFETY: оба обработчика вызываются последовательно до возврата из running_apps.
+    let ok = unsafe { running_apps(std::ptr::from_mut(&mut list).cast(), visit, Some(candidate)) };
+    ok.then(|| config.triggered(&list))
+}
+
+extern "C" fn detect(ctx: *mut c_void) -> i32 {
+    // SAFETY: таймер окна вызывает обработчик из потока панели вне обновления.
+    let panel = unsafe { &*ctx.cast::<Panel>() };
+    detect_profile(&panel.config).map_or(-1, |i| i as i32)
+}
+
 pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
     let file = if demo {
         None
@@ -267,15 +301,15 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         None => DEMO.to_owned(),
     };
     let config = parse(&source)?;
-    let mut list = Processes::default();
-    // SAFETY: указатель доступен только при синхронном перечислении.
-    if config.manual.is_none()
-        && !unsafe { running_apps(std::ptr::from_mut(&mut list).cast(), visit) }
-    {
-        return Err("processes");
-    }
-    let selected = config.select(&list);
-    drop(list);
+    let mode = if tray && config.profiles.iter().any(|p| p.trigger.is_some()) {
+        i32::from(config.manual.is_none())
+    } else {
+        -1
+    };
+    let selected = config
+        .manual
+        .or_else(|| detect_profile(&config))
+        .ok_or("processes")?;
     let mut panel = Panel {
         file,
         source,
@@ -293,6 +327,8 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
             std::ptr::from_mut(&mut panel).cast(),
             update,
             order::reorder,
+            detect,
+            mode,
             version.as_ptr(),
             demo,
             tray,
@@ -302,6 +338,19 @@ pub fn show(portable: bool, demo: bool, tray: bool) -> Result<()> {
         2 => Err("already running"),
         _ => Err("window or tray registration"),
     }
+}
+
+#[test]
+fn trigger_priority_and_manual_override() {
+    let config=parse("tray-commander:1\nselect\tbase\nprofile\tbase\t-\nprofile\tA\tC:\\A.exe\nprofile\tB\tC:\\B.exe").unwrap();
+    let mut processes = Processes::default();
+    processes.running.insert("d:\\a.exe".into());
+    assert_eq!(config.triggered(&processes), 0);
+    processes.running.insert("c:\\b.exe".into());
+    assert_eq!(config.triggered(&processes), 2);
+    processes.running.insert("c:\\a.exe".into());
+    assert_eq!(config.triggered(&processes), 1);
+    assert_eq!(config.select(&processes), 0);
 }
 
 #[test]

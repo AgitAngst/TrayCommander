@@ -154,14 +154,16 @@ fn parse(text: &str) -> Result<Config> {
 
 #[derive(Default)]
 struct Processes {
+    candidates: BTreeSet<String>,
     paths: BTreeMap<u32, String>,
     running: BTreeSet<String>,
     uncertain: BTreeSet<String>,
 }
 
 type Visit = extern "C" fn(*mut c_void, u32, *const u16, u32, bool);
+type Candidate = extern "C" fn(*mut c_void, *const u16, u32) -> bool;
 unsafe extern "C" {
-    fn running_apps(ctx: *mut c_void, emit: Visit) -> bool;
+    fn running_apps(ctx: *mut c_void, emit: Visit, candidate: Option<Candidate>) -> bool;
 }
 unsafe extern "system" {
     fn MoveFileW(from: *const u16, to: *const u16) -> i32;
@@ -186,16 +188,18 @@ extern "C" fn visit(ctx: *mut c_void, pid: u32, path: *const u16, size: u32, kno
 
 impl Config {
     fn select(&self, processes: &Processes) -> usize {
-        self.manual.unwrap_or_else(|| {
-            self.profiles
-                .iter()
-                .position(|p| {
-                    p.trigger
-                        .as_ref()
-                        .is_some_and(|app| processes.running.contains(app))
-                })
-                .unwrap_or(0)
-        })
+        self.manual.unwrap_or_else(|| self.triggered(processes))
+    }
+
+    fn triggered(&self, processes: &Processes) -> usize {
+        self.profiles
+            .iter()
+            .position(|p| {
+                p.trigger
+                    .as_ref()
+                    .is_some_and(|app| processes.running.contains(app))
+            })
+            .unwrap_or(0)
     }
 
     fn evaluate(&self, processes: &Processes, registrations: &[u32]) -> String {
@@ -316,7 +320,7 @@ pub fn preview(portable: bool) -> Result<String> {
     let registrations = crate::owners::registrations().ok_or("interface")?;
     let mut list = Processes::default();
     // SAFETY: снимок принадлежит текущему потоку, указатель не сохраняется.
-    if !unsafe { running_apps(std::ptr::from_mut(&mut list).cast(), visit) } {
+    if !unsafe { running_apps(std::ptr::from_mut(&mut list).cast(), visit, None) } {
         return Err("processes");
     }
     Ok(config.evaluate(&list, &registrations))

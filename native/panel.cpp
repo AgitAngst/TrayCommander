@@ -7,6 +7,8 @@
 using Emit = void (*)(int, size_t, const wchar_t*);
 using Update = void (*)(void*, int, size_t, const wchar_t*, size_t, bool, Emit);
 using Reorder = int (*)(void*,size_t,size_t);
+using Detect = int (*)(void*);
+constexpr int automatic=1000000;
 enum { Mode=1, Options, Search, Profile, Prev, Next, First=10, Slots=36 };
 struct Colors { COLORREF bg, face, card, raised, text, weak, accent, edge; };
 constexpr Colors dark = {0x110f0f,0x181616,0x1f1c1c,0x292525,0xeeecec,0xa8a0a0,0xf89e6c,0x443d3d};
@@ -22,6 +24,8 @@ struct Panel {
     void* model;
     Update update;
     Reorder reorder;
+    Detect detect;
+    int mode, selected;
     int drag, drop;
     const wchar_t* version;
     bool demo, en, folders, busy, menu, searching;
@@ -62,10 +66,11 @@ static void emit(int kind,size_t index,const wchar_t* text) {
             if (*s==L'&') escaped[n++]=L'&';
             escaped[n++]=*s;
         }
-        AppendMenuW(p.profiles,MF_STRING | (kind ? MF_CHECKED : 0),index+1,escaped);
+        AppendMenuW(p.profiles,MF_STRING | (kind && p.mode!=1 ? MF_CHECKED : 0),index+1,escaped);
         if (kind) {
+            p.selected=static_cast<int>(index);
             wchar_t title[300];
-            swprintf_s(title,L"%s  ▾",text);
+            swprintf_s(title,L"%s%s  ▾",p.mode==1 ? tr(L"Авто · ",L"Auto · ") : L"",text);
             SetWindowTextW(child(Profile),title);
         }
         return;
@@ -101,6 +106,11 @@ static void refresh(int action=0,size_t index=0) {
     SetWindowTextW(child(Mode),p.folders ? tr(L"Секции",L"Sections") : tr(L"Папки",L"Folders"));
     p.tray.count=0;
     p.update(p.model,action,index,p.query,len,p.en,emit);
+    if (p.mode>=0) {
+        AppendMenuW(p.profiles,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(p.profiles,MF_STRING|(p.mode==1 ? MF_CHECKED : 0),automatic,
+            tr(L"Автоматически",L"Automatic"));
+    }
     for (int i=p.used;i<Slots;++i) ShowWindow(child(First+i),SW_HIDE);
     if (p.page && !p.used) {
         p.page=0;
@@ -214,6 +224,32 @@ static void restoreTray() {
         PostQuitMessage(1);
     }
 }
+static void follow(bool requested) {
+    auto& p=*current;
+    if (!p.tray.enabled || p.busy || p.menu || p.drag) return;
+    if (!requested && (p.mode!=1 || IsWindowVisible(p.win))) return;
+    int next=p.detect(p.model);
+    if (next<0) {
+        if (requested) {
+            p.menu=true;
+            MessageBoxW(p.win,tr(L"Не удалось проверить приложения. Повторите выбор.",
+                L"Could not check running apps. Try again."),L"Tray Commander",MB_OK|MB_ICONWARNING);
+            p.menu=false;
+        }
+        return;
+    }
+    if (!requested && next==p.selected) return;
+    if (requested && !SetTimer(p.win,2,5000,nullptr)) {
+        MessageBoxW(p.win,tr(L"Не удалось включить автоматический выбор.",L"Could not enable automatic selection."),
+            L"Tray Commander",MB_OK|MB_ICONWARNING);
+        return;
+    }
+    p.mode=1;
+    p.page=0;
+    p.tray.opened=0;
+    refresh(1,next);
+    restoreTray();
+}
 static void choose(bool options) {
     auto& p=*current;
     HMENU m=options ? CreatePopupMenu() : p.profiles;
@@ -236,7 +272,13 @@ static void choose(bool options) {
         if (n<=3) { p.theme=n-1; theme(); }
         else p.en=n==5;
         refresh();
-    } else { p.page=0; p.tray.opened=0; refresh(1,n-1); }
+    } else if (n==automatic) {
+        follow(true);
+        return;
+    } else {
+        if (p.mode==1) {KillTimer(p.win,2); p.mode=0;}
+        p.page=0; p.tray.opened=0; refresh(1,n-1);
+    }
     if (!options || n>=4) restoreTray();
 }
 static void command(int id) {
@@ -379,6 +421,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     case Tray::callback: trayEvent(wp,lp); return 0;
     case WM_APP+72:
     case WM_TIMER:
+        if (msg==WM_TIMER && wp==2) {follow(false); return 0;}
         if (msg!=WM_TIMER || wp==1) restoreTray();
         return 0;
     case WM_CLOSE:
@@ -482,6 +525,7 @@ static bool run(Panel& p) {
         if (IsWindowVisible(p.win)) ShowWindow(p.win,SW_HIDE);
         p.tray.created=RegisterWindowMessageW(L"TaskbarCreated");
         if (!p.tray.created || !p.tray.sync(p.win)) return false;
+        if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;
         FreeConsole();
     } else {
         ShowWindow(p.win,SW_SHOW);
@@ -553,7 +597,7 @@ static bool run(Panel& p) {
     }
     return result==0 && m.wParam==0;
 }
-extern "C" int show_panel(void* ctx,Update update,Reorder reorder,const wchar_t* version,bool demo,bool tray) {
+extern "C" int show_panel(void* ctx,Update update,Reorder reorder,Detect detect,int mode,const wchar_t* version,bool demo,bool tray) {
     HANDLE single=nullptr;
     if (tray) {
         single=CreateMutexW(nullptr,FALSE,L"Local\\TrayCommander.Resident");
@@ -569,6 +613,7 @@ extern "C" int show_panel(void* ctx,Update update,Reorder reorder,const wchar_t*
     current=&p;
     p.model=ctx; p.update=update; p.version=version; p.demo=demo;
     p.reorder=reorder;
+    p.detect=detect; p.mode=mode;
     p.en=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_RUSSIAN;
     bool ok=run(p);
     if (IsWindow(p.win)) DestroyWindow(p.win);

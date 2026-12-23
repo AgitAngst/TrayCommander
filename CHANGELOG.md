@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- Added automatic profile switching to resident mode. Check configured process names every five seconds while the panel is hidden, verify full executable paths and select the first matching profile in file order. Refresh tray shortcuts on changes.
+- Added an Automatic menu option and a localized active-mode label. Manual selection stops monitoring until automatic selection is restored or the application restarts. Profiles without executable triggers require no timer.
+- Added tests for trigger precedence, full-path matching, manual overrides and a portable Windows process lifecycle.
+
 ## 0.7.0
 
 - Added drag-and-drop between visible application tiles and onto group headers, with a drop highlight and Escape to cancel. Alt+Up/Down reorders neighboring tiles on the current page. Reordering is disabled while searching.
