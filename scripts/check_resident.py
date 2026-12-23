@@ -67,6 +67,30 @@ def check(exe):
                                    "check for unrelated tray changes")
 
         registrations(4)
+        # Удаляем только регистрации созданной здесь демо-копии.
+        class Icon(ct.Structure):
+            _fields_ = [("size", wt.DWORD), ("window", wt.HWND), ("id", wt.UINT),
+                        ("flags", wt.UINT), ("message", wt.UINT), ("icon", wt.HICON),
+                        ("tip", wt.WCHAR * 64)]
+
+        notify = ct.WinDLL("shell32").Shell_NotifyIconW
+        notify.argtypes = [wt.DWORD, ct.POINTER(Icon)]
+        def lose(index):
+            if proc.poll() is not None or owner(w) != proc.pid or not 1 <= index <= 4:
+                raise RuntimeError("Lost demo owner")
+            icon = Icon(Icon.tip.offset + 128, w, index)
+            if not notify(2, ct.byref(icon)):
+                raise RuntimeError("Could not remove demo registration")
+
+        lose(3)
+        registrations(3)
+        post(0x218, 0x12)  # WM_POWERBROADCAST / PBT_APMRESUMEAUTOMATIC
+        registrations(4)
+        for index in range(1, 5):
+            lose(index)
+        registrations(0)
+        post(user.RegisterWindowMessageW("TaskbarCreated"))
+        registrations(4)
         other = subprocess.run([exe, "--tray", "--demo"], timeout=4, capture_output=True,
                                creationflags=CREATE)
         if other.returncode != 1 or b"already running" not in other.stderr:
@@ -144,11 +168,17 @@ def check(exe):
         if proc.wait(timeout=3):
             raise RuntimeError("Exit failed")
         registrations(0)
-        print("resident=ok registrations=4,4,2,0")
+        print("resident=ok registrations=4,3,4,0,4,4,2,0")
     finally:
         if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+            window = find(proc.pid)
+            if window and owner(window) == proc.pid:
+                user.PostMessageW(window, 0x12, 0, 0)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 if __name__ == "__main__":

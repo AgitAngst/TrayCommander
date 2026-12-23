@@ -19,6 +19,8 @@ The first command opens a temporary panel. The second starts a resident demo wit
 
 Click a numbered tray button for a compact grid of icons above it. Hover for filenames. Right-click the number and choose **Open group** to edit the group. The main tray button opens the full panel.
 
+After a resume or taskbar recreation notification, Tray Commander restores its own buttons. If a group button stays unavailable after five retries, use the main button to reach the group. Existing application icons stay under Windows control.
+
 Click **+ Group** to create a group. Right-click its heading to create a subgroup, rename or delete it. Drop on the left or right edge of a tile to insert before or after it. Drop in the center to swap within a group or join the destination group. The panel header moves a tile back to the root.
 
 Use `--panel` or `--tray` for your own rules. Place `--portable` before the command to use settings beside the executable. **Dragging tiles or editing groups outside the demo saves changes to the rules file.** Export a backup before importing a replacement or downgrading.

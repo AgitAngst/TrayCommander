@@ -9,10 +9,25 @@
 #include <cstdio>
 #include <wrl.h>
 #include "xaml.h"
+#include "tray.h"
+
+extern "C" bool fixture_retry() {
+    Tray tray{};
+    if (tray.retry()) return false;
+    tray.incomplete=true;
+    for (unsigned i=0;i<5;++i) if (!tray.retry()) return false;
+    if (tray.retry() || tray.retries) return false;
+    if (!tray.retry()) return false;
+    tray.incomplete=false;
+    return !tray.retry() && !tray.retries;
+}
 
 static constexpr wchar_t CLASS_NAME[] = L"TrayCommander.TestOwner";
 static constexpr UINT CALLBACK_ID = WM_APP + 14;
 static constexpr UINT ICON_ID = 901;
+static constexpr wchar_t GENERATION[]=L"TrayCommander.Fixture.Generation";
+static constexpr wchar_t CHANGED[]=L"TrayCommander.Fixture.Changed";
+static constexpr UINT REPLACE=WM_APP+15;
 static UINT taskbarCreated;
 static unsigned events, registrations;
 static wchar_t testName[96];
@@ -32,8 +47,9 @@ static bool add(HWND window) {
     icon.uCallbackMessage = CALLBACK_ID;
     wcscpy_s(icon.szTip, testName);
     if (!Shell_NotifyIconW(NIM_ADD, &icon)) return false;
+    RemovePropW(window,CHANGED);
     ++registrations;
-    return true;
+    return SetPropW(window,GENERATION,reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(registrations)))!=FALSE;
 }
 
 static bool hide(HWND window, bool hidden) {
@@ -46,6 +62,10 @@ static bool hide(HWND window, bool hidden) {
 
 static LRESULT CALLBACK handler(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == taskbarCreated) return add(window);
+    if (msg == REPLACE && wp == ICON_ID) {
+        auto icon=data(window);
+        return Shell_NotifyIconW(NIM_DELETE,&icon) && add(window) && hide(window,true);
+    }
     if (msg == CALLBACK_ID && wp == ICON_ID) {
         switch (lp) {
         case WM_LBUTTONUP: events |= 1; break;
@@ -119,8 +139,8 @@ static int testIconState() {
 }
 
 // Оболочка обновляет панели асинхронно. Не блокируем очередь окна владельца.
-static bool reached(int expected, int state = -1) {
-    ULONGLONG until = GetTickCount64() + 1200;
+static bool reached(int expected, int state = -1, DWORD timeout = 1200) {
+    ULONGLONG until = GetTickCount64() + timeout;
     do {
         if (total() == expected && (state < 0 || testIconState() == state)) return true;
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
@@ -132,29 +152,58 @@ static bool reached(int expected, int state = -1) {
     return false;
 }
 
-extern "C" int fixture_control(HWND window, DWORD owner, bool crash) {
-    swprintf_s(testName, L"Tray Commander test %lu", owner);
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+static unsigned generation(HWND window,DWORD owner) {
     DWORD pid = 0;
     wchar_t cls[80]{};
     GetWindowThreadProcessId(window, &pid);
     if (!pid || pid != owner || !GetClassNameW(window, cls, ARRAYSIZE(cls)) ||
-        wcscmp(cls, CLASS_NAME) != 0) return 10;
+        wcscmp(cls, CLASS_NAME) != 0) return 0;
+    return static_cast<unsigned>(reinterpret_cast<UINT_PTR>(GetPropW(window,GENERATION)));
+}
+
+// Наблюдатель работает до и после контроллера, но не в процессе владельца.
+// Результаты: 0 — скрыт заранее, 1 — видим, 2 — возвращён, 3 — заменён.
+extern "C" int fixture_guard(HWND window,DWORD owner,bool restore) {
+    swprintf_s(testName,L"Tray Commander test %lu",owner);
+    if (FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return -1;
+    struct Cleanup { ~Cleanup(){CoUninitialize();} } cleanup;
+    auto current=generation(window,owner);
+    if (current!=1) return current==2 && restore ? 3 : -1;
+    int state=testIconState();
+    if (!restore || state!=0) return state;
+    int count=total();
+    if (count<1 || generation(window,owner)!=1 || !GetPropW(window,CHANGED) || !hide(window,false)) return -1;
+    RemovePropW(window,CHANGED);
+    return reached(count,1) ? 2 : -1;
+}
+
+extern "C" int fixture_control(HWND window, DWORD owner, unsigned scenario) {
+    swprintf_s(testName, L"Tray Commander test %lu", owner);
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || generation(window,owner)!=1) return 10;
     int before = total();
-    if (before < 1 || !hide(window, true)) return 11;
+    if (before < 1 || testIconState()!=1 || generation(window,owner)!=1 ||
+        !SetPropW(window,CHANGED,reinterpret_cast<HANDLE>(UINT_PTR(1))) || !hide(window, true)) return 11;
     if (!reached(before, 0)) return 12;
+    if (scenario==4) ExitProcess(71);
     const UINT messages[] = {WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP};
     for (auto msg : messages) {
         DWORD_PTR reply = 0;
         if (!SendMessageTimeoutW(window, CALLBACK_ID, ICON_ID, msg, SMTO_ABORTIFHUNG, 1000, &reply)
             || reply != ICON_ID) return 13;
     }
-    if (crash) ExitProcess(71);
-    return hide(window, false) && reached(before, 1) ? 0 : 14;
+    if (scenario==2) {
+        DWORD_PTR reply=0;
+        if (!SendMessageTimeoutW(window,REPLACE,ICON_ID,0,SMTO_ABORTIFHUNG,1500,&reply) ||
+            !reply || !reached(before,0)) return 15;
+    }
+    if (scenario) ExitProcess(71);
+    if (generation(window,owner)!=1 || !hide(window,false) || !reached(before,1)) return 14;
+    RemovePropW(window,CHANGED);
+    return 0;
 }
 
-static int exercise(HWND window, HANDLE controller, int before, bool crash) {
-    const ULONGLONG deadline = GetTickCount64() + 6000;
+static int exercise(HWND window, HANDLE controller, int before, unsigned scenario) {
+    const ULONGLONG deadline = GetTickCount64() + 12000;
     for (;;) {
         auto now = GetTickCount64();
         if (now >= deadline) return 20;
@@ -166,10 +215,10 @@ static int exercise(HWND window, HANDLE controller, int before, bool crash) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
     }
     DWORD code = 0;
-    if (!GetExitCodeProcess(controller, &code) || code != (crash ? 71u : 0u))
+    if (!GetExitCodeProcess(controller, &code) || code != 0)
         return 100 + static_cast<int>(code);
-    if (events != 7) return 22;
-    if (crash && (!reached(before + 1, 0) || !hide(window, false))) return 23;
+    if (events != (scenario>=3 ? 0u : 7u)) return 22;
+    if (scenario==2 || scenario==3) return reached(before+1,0) ? 0 : 23;
     if (!reached(before + 1, 1)) return 24;
     // Имитируем утрату только своей регистрации, не перезапуская Explorer.
     auto icon = data(window);
@@ -178,7 +227,7 @@ static int exercise(HWND window, HANDLE controller, int before, bool crash) {
     return registrations == 2 && reached(before + 1, 1) ? 0 : 26;
 }
 
-extern "C" int fixture_owner(bool crash, void* context, HANDLE (*start)(void*, HWND)) {
+extern "C" int fixture_owner(unsigned scenario, void* context, HANDLE (*start)(void*, HWND)) {
     swprintf_s(testName, L"Tray Commander test %lu", GetCurrentProcessId());
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 8;
     struct Cleanup { ~Cleanup() { CoUninitialize(); } } cleanup;
@@ -195,15 +244,20 @@ extern "C" int fixture_owner(bool crash, void* context, HANDLE (*start)(void*, H
     if (window && before >= 0 && add(window)) {
         auto icon = data(window);
         result = 7;
-        if (reached(before + 1, 1)) {
+        // При первом запуске оболочка может задержать появление новой кнопки.
+        if (reached(before + 1, 1, 15000) && (scenario!=3 || (hide(window,true) && reached(before+1,0)))) {
             HANDLE controller = start(context, window);
-            result = controller ? exercise(window, controller, before, crash) : 3;
+            result = controller ? exercise(window, controller, before, scenario) : 3;
         }
         if (!Shell_NotifyIconW(NIM_DELETE, &icon) || !reached(before)) {
             if (!result) result = 27;
         }
     }
-    if (window) DestroyWindow(window);
+    if (window) {
+        RemovePropW(window,CHANGED);
+        RemovePropW(window,GENERATION);
+        DestroyWindow(window);
+    }
     UnregisterClassW(CLASS_NAME, cls.hInstance);
     return result;
 }

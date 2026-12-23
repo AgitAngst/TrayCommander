@@ -477,14 +477,14 @@ static void draw(const DRAWITEMSTRUCT& d) {
     auto fg=primary ? (c.bg==dark.bg ? RGB(6,20,46) : RGB(255,255,255)) : app ? c.accent : c.text;
     text(dc,r,title,slot ? p.bold : p.font,fg,slot && !app ? DT_LEFT : DT_CENTER);
 }
-static void restoreTray() {
+static void restoreTray(bool retry=false) {
     auto& p=*current;
     if (!p.tray.enabled) return;
     KillTimer(p.win,1);
-    if (p.tray.sync(p.win)) p.tray.retries=0;
-    else if (++p.tray.retries>5 || !SetTimer(p.win,1,1000,nullptr)) {
-        PostQuitMessage(1);
-    }
+    if (!retry) p.tray.retries=0;
+    bool mainReady=p.tray.sync(p.win);
+    if (p.tray.retry() && SetTimer(p.win,1,1000,nullptr)) return;
+    if (!mainReady) PostQuitMessage(1);
 }
 static void follow(bool requested) {
     auto& p=*current;
@@ -964,6 +964,9 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case WM_POWERBROADCAST:
+        if (wp==PBT_APMRESUMEAUTOMATIC && p.tray.enabled) PostMessageW(w,WM_APP+72,0,0);
+        return TRUE;
     case WM_CONTEXTMENU:
         if (reinterpret_cast<HWND>(wp)!=w && heading(GetDlgCtrlID(reinterpret_cast<HWND>(wp)))) {
             groupMenu(GetDlgCtrlID(reinterpret_cast<HWND>(wp)));
@@ -1003,7 +1006,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         if (msg==WM_TIMER && wp==5) {updateResult();return 0;}
         if (msg==WM_TIMER && wp==3) {motion(p);return 0;}
         if (msg==WM_TIMER && wp==2) {follow(false); return 0;}
-        if (msg!=WM_TIMER || wp==1) restoreTray();
+        if (msg!=WM_TIMER || wp==1) restoreTray(msg==WM_TIMER);
         return 0;
     case WM_CLOSE:
         if (p.editing) endEdit(false);
@@ -1124,6 +1127,7 @@ static bool run(Panel& p) {
         if (IsWindowVisible(p.win)) ShowWindow(p.win,SW_HIDE);
         p.tray.created=RegisterWindowMessageW(L"TaskbarCreated");
         if (!p.tray.created || !p.tray.sync(p.win)) return false;
+        if (p.tray.retry()) SetTimer(p.win,1,1000,nullptr);
         if (p.mode==1 && !SetTimer(p.win,2,5000,nullptr)) return false;
         p.updateMode=p.service(p.updates,0,p.release);
         wchar_t restart[2]{};

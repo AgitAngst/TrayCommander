@@ -7,6 +7,7 @@ struct Tray {
     static constexpr UINT limit=16;
     UINT created=0, count=0, opened=0, retries=0;
     bool enabled=false, registered[limit+1]{}, version4[limit+1]{};
+    bool incomplete=false;
     wchar_t names[limit+1][257]{};
     DWORD dismissed=0;
     bool recent=false;
@@ -67,7 +68,13 @@ struct Tray {
     void clear(HWND w) {
         for (UINT i=0;i<=limit;++i) remove(w,i);
     }
+    bool retry() {
+        if (incomplete && retries<5) {++retries;return true;}
+        retries=0;
+        return false;
+    }
     bool sync(HWND w) {
+        incomplete=false;
         for (UINT i=count+1;i<=limit;++i) remove(w,i);
         for (UINT i=0;i<=count;++i) {
             auto d=data(w,i);
@@ -77,7 +84,7 @@ struct Tray {
             else wcscpy_s(d.szTip,L"Tray Commander");
             d.hIcon=image(i);
             if (!d.hIcon) {
-                remove(w,i);
+                incomplete=true;
                 if (!i) return false;
                 continue;
             }
@@ -85,7 +92,8 @@ struct Tray {
             bool ok=Shell_NotifyIconW(NIM_MODIFY,&d) || Shell_NotifyIconW(NIM_ADD,&d);
             DestroyIcon(d.hIcon);
             if (!ok) {
-                remove(w,i);
+                // При временном отказе не удаляем ещё работающую кнопку.
+                incomplete=true;
                 if (!i) return false;
                 continue;
             }

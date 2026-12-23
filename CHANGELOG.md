@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0
+
+- Restore Tray Commander's main and group buttons when Windows reports an automatic resume or a recreated taskbar.
+- Retry incomplete tray registrations up to five times at one-second intervals, even if only a group failed. Keep the main panel available if a group cannot be restored. Do not delete a working button on a temporary update error.
+- Extended the resident test to remove one demo group, then all demo registrations, and verify recovery after simulated Windows notifications.
+- Added an independent recovery process to the test suite. It checks normal exit, crashes before and after callbacks, a replacement registration and an initially hidden icon. The installed app does not hide other applications' icons or run the test process.
+
 ## 1.5.0
 
 - Added an experimental Windows 11 XAML tray path for default actions and context menus on visible app icons. Kept classic Windows 10 click handling.
